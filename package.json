@@ -3,9 +3,10 @@
   "private": true,
   "description": "Только для автотестов. Само приложение работает без сборки и без npm.",
   "scripts": {
-    "test": "playwright test",
+    "test": "node tests/unit/jpeg-stream.node.js && node tests/unit/png-exif.node.js && playwright test",
     "test:models": "node tests/run-models.js",
-    "serve": "node tests/serve.js"
+    "serve": "node tests/serve.js",
+    "test:unit": "node tests/unit/jpeg-stream.node.js && node tests/unit/png-exif.node.js"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

@@ -19,33 +19,37 @@
 <!-- ГЛАВНАЯ -->
 <div id="home" class="screen">
   <div class="home-inner">
-    <div class="logo"><span>Pixa</span></div>
-    <p class="tag">Личный фоторедактор. Все фото обрабатываются на вашем телефоне и никуда не отправляются.</p>
+    <div class="logo">Pixa</div>
+    <p class="tag">Фото обрабатываются только на этом телефоне.</p>
     <div class="cards">
-      <button class="card big" data-start="filters"><i>🖼</i><b>Редактировать фото</b><small>Фильтры, настройки, текст, стикеры</small></button>
-      <button class="card" data-start="retouch"><i>💄</i><b>Ретушь лица</b><small>Кожа, глаза, зубы</small></button>
-      <button class="card" data-start="ai"><i>✨</i><b>AI-инструменты</b><small>Фон, ластик, качество</small></button>
+      <button class="card big" data-start="filters"><i>🖼</i><b>Редактировать</b><small>Открыть фото из галереи</small></button>
+      <button class="card" data-start="retouch"><i>💄</i><b>Ретушь</b><small>Кожа, глаза, зубы</small></button>
+      <button class="card" data-start="erase"><i>🧽</i><b>Удалить объект</b><small>Закрасить лишнее</small></button>
       <button class="card" id="card-collage"><i>🧩</i><b>Коллаж</b><small>2–9 фото</small></button>
-      <button class="card" data-start="effects"><i>🪄</i><b>Эффекты</b><small>Эскиз, глитч, свечение</small></button>
+      <button class="card" data-start="bg"><i>🌄</i><b>Фон</b><small>Убрать, заменить, размыть</small></button>
     </div>
-    <p class="hint">Чтобы установить как приложение: Safari → «Поделиться» → «На экран “Домой”».</p>
+    <div id="projects-box" hidden>
+      <h3 class="sect">Проекты</h3>
+      <div id="projects" class="proj-grid"></div>
+    </div>
+    <p class="hint">Установить как приложение: Safari → «Поделиться» → «На экран “Домой”».</p>
   </div>
 </div>
 
 <!-- РЕДАКТОР -->
 <div id="editor" class="screen hidden">
   <header class="top">
-    <button id="b-close" aria-label="Закрыть">✕</button>
+    <button id="b-close" class="ic" aria-label="Закрыть">✕</button>
     <div class="sp"></div>
-    <button id="b-undo" aria-label="Отменить">↶</button>
-    <button id="b-redo" aria-label="Вернуть">↷</button>
-    <button id="b-cmp" aria-label="Сравнить">👁</button>
-    <button id="b-save" class="pri">Готово</button>
+    <button id="b-more" class="txt">Дополнительно</button>
+    <button id="b-save" class="pri">Сохранить</button>
   </header>
   <main id="stage">
     <div id="wrap">
-      <canvas id="gl"></canvas>
-      <canvas id="ov"></canvas>
+      <canvas id="view"></canvas>
+      <canvas id="orig" hidden></canvas>
+      <canvas id="ui"></canvas>
+      <div id="split" hidden><i></i></div>
       <div id="crop" hidden>
         <i class="h tl" data-h="tl"></i><i class="h tr" data-h="tr"></i>
         <i class="h bl" data-h="bl"></i><i class="h br" data-h="br"></i>
@@ -53,14 +57,23 @@
       </div>
     </div>
   </main>
+  <div class="under">
+    <button id="b-undo" class="ic" aria-label="Отменить">↶</button>
+    <button id="b-redo" class="ic" aria-label="Вернуть">↷</button>
+    <div class="sp"></div>
+    <button id="b-cmp" class="chip">Сравнить</button>
+    <button id="b-split" class="chip">Шторка</button>
+    <button id="b-layers" class="chip">Слои <b id="layers-n">0</b></button>
+  </div>
   <section id="panel"></section>
   <nav id="tabs"></nav>
+  <canvas id="gl" hidden></canvas>
 </div>
 
 <!-- КОЛЛАЖ -->
 <div id="collage" class="screen hidden">
   <header class="top">
-    <button id="c-close">✕</button>
+    <button id="c-close" class="ic">✕</button>
     <div class="sp"></div>
     <button id="c-done" class="pri">Далее</button>
   </header>
@@ -68,34 +81,27 @@
   <section id="cpanel"></section>
 </div>
 
-<!-- ЭКСПОРТ -->
-<div id="modal" class="hidden">
-  <div class="sheet">
-    <h3>Сохранить фото</h3>
-    <img id="m-img" alt="">
-    <div class="row">
-      <button class="chip on" data-fmt="jpeg">JPG</button>
-      <button class="chip" data-fmt="png">PNG</button>
-      <label class="sl grow" id="m-qwrap"><span>Качество</span><input type="range" id="m-q" min="60" max="100" value="92"><b id="m-qv">92</b></label>
-    </div>
-    <p class="note" id="m-info"></p>
-    <button class="pri wide" id="m-share">Сохранить / Поделиться</button>
-    <p class="note">В меню выберите «Сохранить изображение», и фото окажется в «Фото». Либо зажмите картинку выше пальцем.</p>
-    <button class="ghost wide" id="m-close">Закрыть</button>
-  </div>
-</div>
+<!-- ЛИСТЫ -->
+<div id="sheet-bg" class="hidden"></div>
+<div id="sheet" class="hidden"></div>
 
 <div id="toast" class="hidden"></div>
-<div id="busy" hidden><div class="spin"></div><span id="busyt">Обработка…</span></div>
+<div id="busy" hidden><div class="spin"></div><span id="busyt">Обработка…</span><div class="bar" id="busybar" hidden><i></i></div></div>
 
 <input type="file" id="f-one" accept="image/*" hidden>
 <input type="file" id="f-many" accept="image/*" multiple hidden>
 
 <script src="util.js"></script>
+<script src="core/geom.js"></script>
+<script src="core/exif.js"></script>
+<script src="core/doc.js"></script>
+<script src="core/db.js"></script>
+<script src="core/source.js"></script>
 <script src="gl.js"></script>
 <script src="beauty.js"></script>
 <script src="effects.js"></script>
 <script src="ai.js"></script>
+<script src="core/render.js"></script>
 <script src="collage.js"></script>
 <script src="app.js"></script>
 </body>

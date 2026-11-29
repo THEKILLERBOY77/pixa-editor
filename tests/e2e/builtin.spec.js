@@ -3,13 +3,18 @@
 const { test, expect } = require('@playwright/test');
 
 test('встроенные тесты ?test проходят в WebKit', async ({ page }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(300_000);
   const models = !!process.env.PIXA_MODELS;
-  await page.goto('index.html?test' + (models ? '&models' : ''));
-  await page.waitForFunction(() => window.__TEST__, null, { timeout: 220_000 });
+  await page.goto('index.html?nosw&test' + (models ? '&models' : ''));
+  try { await page.waitForFunction(() => window.__TEST__, null, { timeout: 280_000, polling: 500 }); }
+  catch (e) {
+    const st = await page.evaluate(() => ({ cur: window.__TCUR, done: (window.__TRES || []).map((x) => (x.ok ? 'ok ' : 'FAIL ') + x.name + (x.ok ? '' : ': ' + x.err)) }));
+    throw new Error(['Зависли на тесте: ' + st.cur, ...st.done].join('\n'));
+  }
   const r = await page.evaluate(() => window.__TEST__);
   const fails = r.results.filter((x) => !x.ok).map((x) => `${x.name}: ${x.err}`);
   test.info().annotations.push({ type: 'builtin', description: `${r.passed}/${r.results.length}` });
+  console.log(`Встроенные тесты: ${r.passed}/${r.results.length}`);
   expect(fails, fails.join('\n')).toEqual([]);
-  expect(r.passed).toBeGreaterThanOrEqual(models ? 43 : 38);
+  expect(r.passed).toBeGreaterThanOrEqual(models ? 40 : 35);
 });

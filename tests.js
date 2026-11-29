@@ -1,337 +1,300 @@
-// Автотесты Pixa. Запуск: index.html?test (добавьте &models — проверить и нейросети, нужен интернет)
+// Встроенные тесты Pixa. Запуск: index.html?test (с &models — ещё и нейросети MediaPipe, нужен интернет).
 (async function () {
-  const U = PX.U, $ = (s) => document.querySelector(s), $$ = (s) => Array.from(document.querySelectorAll(s));
+  const U = PX.U, G = PXGeom, M = G.M, D = PXDoc, $ = (s) => document.querySelector(s), $$ = (s) => Array.from(document.querySelectorAll(s));
   const withModels = /[?&]models\b/.test(location.search);
   const results = [], errors = [];
   window.addEventListener('error', (e) => errors.push(String(e.message)));
   window.addEventListener('unhandledrejection', (e) => errors.push(String(e.reason && e.reason.message || e.reason)));
-  // MediaPipe пишет служебные INFO/W-логи через console.error — это не ошибки
   const origErr = console.error; console.error = (...a) => { const m = a.map(String).join(' '); if (!/^(INFO:|[IW]\d{4} )/.test(m)) errors.push(m); origErr.apply(console, a); };
-
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  async function waitFor(fn, ms = 8000, what = 'условие') {
-    const t0 = Date.now();
-    while (Date.now() - t0 < ms) { try { if (fn()) return; } catch (e) {} await sleep(25); }
-    throw new Error('Не дождались: ' + what);
-  }
-  function ok(c, msg) { if (!c) throw new Error(msg || 'проверка не прошла'); }
-  function near(a, b, tol, msg) { if (Math.abs(a - b) > tol) throw new Error(`${msg || ''} ожидалось ≈${b}, получено ${a}`); }
+  async function waitFor(fn, ms = 10000, what = 'условие') { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (fn()) return; } catch (e) {} await sleep(25); } throw new Error('Не дождались: ' + what); }
+  const ok = (c, msg) => { if (!c) throw new Error(msg || 'проверка не прошла'); };
+  const near = (a, b, tol, msg) => { if (!(Math.abs(a - b) <= tol)) throw new Error(`${msg || ''} ожидалось ≈${b}, получено ${a}`); };
   async function test(name, fn) {
-    const e0 = errors.length, t0 = performance.now();
-    try {
-      await fn();
-      if (errors.length > e0) throw new Error('Ошибки в консоли: ' + errors.slice(e0).join(' | '));
-      results.push({ name, ok: true, ms: Math.round(performance.now() - t0) });
-    } catch (e) { results.push({ name, ok: false, err: e.message || String(e) }); }
+    const e0 = errors.length, t0 = performance.now(); window.__TCUR = name; window.__TRES = results;
+    try { await fn(); if (errors.length > e0) throw new Error('Ошибки в консоли: ' + errors.slice(e0).join(' | ')); results.push({ name, ok: true, ms: Math.round(performance.now() - t0) }); }
+    catch (e) { results.push({ name, ok: false, err: e.message || String(e) }); }
   }
+  const loadScript = (src) => new Promise((r, j) => { const s = document.createElement('script'); s.src = src; s.onload = r; s.onerror = j; document.body.appendChild(s); });
   const px = (c, x, y) => Array.from(U.ctx(c).getImageData(x, y, 1, 1).data);
-  const data = (c) => U.ctx(c).getImageData(0, 0, c.width, c.height).data;
-  function img(w = 400, h = 300) {
-    const c = U.canvas(w, h), x = c.getContext('2d');
-    const g = x.createLinearGradient(0, 0, w, h); g.addColorStop(0, '#2a5298'); g.addColorStop(1, '#f2994a');
-    x.fillStyle = g; x.fillRect(0, 0, w, h);
-    x.fillStyle = '#e0e0e0'; x.fillRect(w * 0.1, h * 0.1, w * 0.2, h * 0.2);
-    return c;
+  async function decode(blob) { const bm = await createImageBitmap(blob); const c = U.canvas(bm.width, bm.height); c.getContext('2d').drawImage(bm, 0, 0); bm.close && bm.close(); return c; }
+  function diff(a, b, thr = 6) { const A = U.ctx(a).getImageData(0, 0, a.width, a.height).data, B = U.ctx(b).getImageData(0, 0, b.width, b.height).data; let mx = 0, sum = 0, over = 0, n = 0; for (let i = 0; i < A.length; i++) { if (i % 4 === 3) continue; const d = Math.abs(A[i] - B[i]); mx = Math.max(mx, d); sum += d; n++; if (d > thr) over++; } return { mx, mean: sum / n, over, n }; }
+  async function jpeg(W, H, opts = {}) {
+    const c = U.canvas(W, H), x = c.getContext('2d');
+    const g = x.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#2a5298'); g.addColorStop(1, '#f2994a'); x.fillStyle = g; x.fillRect(0, 0, W, H);
+    for (let i = 0; i < 30; i++) { x.fillStyle = `hsl(${i * 37},70%,${30 + (i % 5) * 10}%)`; x.fillRect((i * 97) % W, (i * 53) % H, W * 0.07, H * 0.05); }
+    x.fillStyle = '#ff0000'; x.fillRect(0, 0, Math.round(W * 0.1), Math.round(H * 0.1)); // красная метка в левом верхнем углу
+    const b = new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95))).arrayBuffer());
+    if (!opts.orientation) return new Blob([b], { type: 'image/jpeg' });
+    const tiff = [0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, opts.orientation, 0, 0, 0, 0, 0, 0];
+    const app1 = [0xff, 0xe1, 0, tiff.length + 8, 0x45, 0x78, 0x69, 0x66, 0, 0, ...tiff];
+    const out = new Uint8Array(b.length + app1.length); out.set(b.subarray(0, 2)); out.set(app1, 2); out.set(b.subarray(2), 2 + app1.length);
+    return new Blob([out], { type: 'image/jpeg' });
   }
-  function glToCanvas(r) { const c = U.canvas(r.c.width, r.c.height); c.getContext('2d').drawImage(r.c, 0, 0); return c; }
-  const S = PXApp.S;
+  const A = PXApp, E = A.E;
   const click = (sel) => { const el = typeof sel === 'string' ? $(sel) : sel; if (!el) throw new Error('Нет элемента ' + sel); el.click(); };
   const input = (sel, v, change) => { const el = $(sel); if (!el) throw new Error('Нет элемента ' + sel); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); if (change) el.dispatchEvent(new Event('change', { bubbles: true })); };
-  async function openEd(c, tab) { PXApp.openEditor(c, tab); await waitFor(() => S.hist.length === 1 && S.shown, 5000, 'открытие редактора'); }
-  const idle = () => waitFor(() => $('#busy').hidden, 15000, 'окончание обработки');
-  const ptr = (type, xf, yf, id) => { const ov = $('#ov'), r = ov.getBoundingClientRect(); ov.dispatchEvent(new PointerEvent(type, { pointerId: id, clientX: r.left + xf * r.width, clientY: r.top + yf * r.height, bubbles: true, isPrimary: id === 1 })); };
+  const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+  const settle = async () => { await frame(); await frame(); A.renderNow(false); };
+  const ptr = (type, xf, yf, id) => { const v = $('#view'), r = v.getBoundingClientRect(); const el = type === 'pointerdown' ? document.elementFromPoint(r.left + xf * r.width, r.top + yf * r.height) || $('#stage') : $('#stage'); el.dispatchEvent(new PointerEvent(type, { pointerId: id, clientX: r.left + xf * r.width, clientY: r.top + yf * r.height, bubbles: true, isPrimary: id === 1 })); };
+  const withDoc = (fn) => { const n = D.clone(E.doc); fn(n); A.setDoc(n); A.renderNow(false); };
 
-  /* ===== утилиты ===== */
-  await test('U.fit уменьшает до 3072 и не трогает маленькие', () => {
-    const big = U.canvas(4000, 2000), f = U.fit(big, 3072);
-    ok(f.width === 3072 && f.height === 1536, `${f.width}x${f.height}`);
-    const s = U.canvas(100, 50); ok(U.fit(s, 3072) === s, 'маленький должен вернуться как есть');
+  /* ===== геометрия ===== */
+  await test('Геометрия: матрицы, поворот 90° меняет размеры, обратная матрица', () => {
+    const i0 = G.info(G.defGeo(), 400, 300); ok(i0.gw === 400 && i0.gh === 300);
+    const g1 = G.rotate(G.defGeo(), true), i1 = G.info(g1, 400, 300); ok(i1.gw === 300 && i1.gh === 400, `${i1.gw}x${i1.gh}`);
+    const [x, y] = M.apply(i1.A, 0, 0); near(x, 300, 1e-9); near(y, 0, 1e-9); // левый верх исходника → правый верх
+    const I = M.mul(i1.A, i1.Ainv); near(I[0], 1, 1e-9); near(I[4], 0, 1e-9);
   });
-  await test('U.crop даёт нужный размер и пиксели', () => {
-    const c = img(), r = U.crop(c, 40, 30, 80, 60);
-    ok(r.width === 80 && r.height === 60);
-    const a = px(c, 50, 40), b = px(r, 10, 10); ok(a.every((v, i) => Math.abs(v - b[i]) <= 1), 'пиксели совпадают');
+  await test('Геометрия: поворот и зеркало «как на экране» сохраняют кадр', () => {
+    const W = 400, H = 300; let g = G.defGeo(); g.crop = { x: 0.1, y: 0.2, w: 0.5, h: 0.6 }; g.straighten = 5;
+    const where = (geo, sx, sy) => { const i = G.info(geo, W, H), [x, y] = M.apply(i.A, sx, sy); return [x / i.gw, y / i.gh]; };
+    const p0 = where(g, 150, 160);
+    const pr = where(G.rotate(g, true), 150, 160); near(pr[0], 1 - p0[1], 0.01, 'rot x'); near(pr[1], p0[0], 0.01, 'rot y');
+    const pf = where(G.flip(g, true), 150, 160); near(pf[0], 1 - p0[0], 0.01, 'flip x'); near(pf[1], p0[1], 0.01, 'flip y');
+    const g2 = G.rotate(g, true), pf2 = where(G.flip(g2, true), 150, 160), p2 = where(g2, 150, 160); near(pf2[0], 1 - p2[0], 0.01, 'flip после поворота');
   });
-  await test('boxBlur: однородное остаётся однородным, альфа сохраняется', () => {
-    const d = new Uint8ClampedArray(50 * 40 * 4); for (let i = 0; i < d.length; i += 4) { d[i] = 100; d[i + 1] = 150; d[i + 2] = 200; d[i + 3] = 77; }
-    const b = U.blur(d, 50, 40, 5);
-    for (let i = 0; i < b.length; i += 4) { if (Math.abs(b[i] - 100) > 1 || Math.abs(b[i + 2] - 200) > 1 || b[i + 3] !== 77) throw new Error('пиксель ' + i / 4); }
-  });
-  await test('boxBlur: одиночная точка размывается с сохранением суммы', () => {
-    const w = 41, h = 41, m = new Float32Array(w * h); m[20 * w + 20] = 1000;
-    const b = U.boxBlur(m, w, h, 3, 1, 1); let s = 0; for (const v of b) s += v;
-    near(s, 1000, 1, 'сумма'); ok(b[20 * w + 20] < 1000 && b[20 * w + 23] > 0, 'размыто');
-  });
-  await test('hex2rgb, rng, roundRect', () => {
-    ok(U.hex2rgb('#ff8000').join() === '255,128,0'); ok(U.hex2rgb('#fff').join() === '255,255,255');
-    const a = U.rng(5), b = U.rng(5); ok(a() === b() && a() === b(), 'детерминизм');
-    ok(typeof CanvasRenderingContext2D.prototype.roundRect === 'function');
-  });
-  await test('loadFile читает файл из Blob', async () => {
-    const blob = await new Promise((r) => img(320, 200).toBlob(r, 'image/png'));
-    const c = await U.loadFile(new File([blob], 't.png', { type: 'image/png' }));
-    ok(c.width === 320 && c.height === 200, `${c.width}x${c.height}`);
+  await test('Рамки: размеры полароида, рамки, скругления', () => {
+    ok(G.frame({ type: 'white', pct: 0.05 }, 400, 300).fw === 430);
+    const p = G.frame({ type: 'polaroid', pct: 0.05 }, 400, 300); ok(p.fw === 430 && p.fh === 300 + 75);
+    ok(G.frame({ type: 'round', pct: 0.05 }, 400, 300).radius > 0);
   });
 
-  /* ===== WebGL ===== */
-  const R = new PX.GL.Renderer(U.canvas(1, 1));
-  await test('WebGL: без настроек картинка не меняется', () => {
-    const c = img(); R.setImage(c); R.render({});
-    const a = data(c), b = data(glToCanvas(R)); let mx = 0;
-    for (let i = 0; i < a.length; i++) mx = Math.max(mx, Math.abs(a[i] - b[i]));
-    ok(mx <= 2, 'макс. разница ' + mx);
+  /* ===== EXIF, исходник, история ===== */
+  await test('EXIF: запись и чтение даты съёмки и модели', () => {
+    const t = PXExif.build({ DateTimeOriginal: '2026:11:01 10:00:00', Model: 'iPhone 15 Pro', Make: 'Apple' }, 100, 50);
+    const jpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, (t.length + 8) >> 8, (t.length + 8) & 255, 0x45, 0x78, 0x69, 0x66, 0, 0, ...t, 0xff, 0xd9]);
+    const r = PXExif.parse(jpg.buffer); ok(r.tags.DateTimeOriginal === '2026:11:01 10:00:00' && r.tags.Model === 'iPhone 15 Pro' && r.orientation === 1, JSON.stringify(r));
   });
-  await test('WebGL: насыщенность −100 даёт ч/б, экспозиция осветляет', () => {
-    const c = img(); R.setImage(c);
-    R.render({ saturation: -1 }); const g = px(glToCanvas(R), 300, 200);
-    ok(Math.abs(g[0] - g[1]) <= 2 && Math.abs(g[1] - g[2]) <= 2, 'серый: ' + g);
-    R.render({}); const l0 = px(glToCanvas(R), 200, 150); R.render({ exposure: 0.5 }); const l1 = px(glToCanvas(R), 200, 150);
-    ok(l1[0] + l1[1] + l1[2] > l0[0] + l0[1] + l0[2] + 30, 'ярче');
+  for (const o of [3, 6, 8]) await test(`Исходник: EXIF-ориентация ${o} применяется ровно один раз`, async () => {
+    const s = await PXSource.load(await jpeg(400, 300, { orientation: o }));
+    const swap = o >= 5; ok(s.w === (swap ? 300 : 400) && s.h === (swap ? 400 : 300), `${s.w}x${s.h}`);
+    // где оказалась красная метка (левый верх «сырого» кадра)
+    const p = s.proxy, cx = { 3: [p.width - 5, p.height - 5], 6: [p.width - 5, 5], 8: [5, p.height - 5] }[o], c = px(p, cx[0], cx[1]);
+    ok(c[0] > 180 && c[1] < 90, `ориентация ${o}: в ожидаемом углу цвет ${c}`);
   });
-  await test('WebGL: все 16 фильтров рендерятся без ошибок GL', () => {
-    R.setImage(img());
-    for (const f of PX.GL.FILTERS) { R.render(f.p); const e = R.gl.getError(); ok(e === 0, f.id + ' gl error ' + e); }
-    ok(PX.GL.FILTERS.length === 16);
-  });
-  await test('WebGL: прозрачность сохраняется', () => {
-    const c = U.canvas(20, 20); const x = c.getContext('2d'); x.fillStyle = '#f00'; x.fillRect(0, 0, 10, 20);
-    R.setImage(c); R.render({ fade: 0.5, brightness: 0.3 }); const o = glToCanvas(R);
-    ok(px(o, 15, 10)[3] === 0, 'прозрачный остался прозрачным'); ok(px(o, 5, 10)[3] === 255);
+  await test('История: 150 шагов, лимит 120, отмена и возврат', () => {
+    const h = new D.History({ n: 0 }); for (let i = 1; i <= 150; i++) h.push({ n: i });
+    ok(h.stack.length === 120); ok(h.undo().n === 149); ok(h.redo().n === 150); ok(!h.canRedo);
+    for (let i = 0; i < 60; i++) h.undo(); ok(h.current().n === 90 && h.canUndo);
+    ok(h.push({ n: 90 }) === false, 'одинаковое состояние не пишется'); h.push({ n: 999 }); ok(!h.canRedo, 'новая ветка');
   });
 
-  /* ===== эффекты и рамки ===== */
-  await test('Все эффекты: правильный размер, картинка меняется', () => {
-    const c = img();
-    for (const e of PX.effects.list) {
-      const r = e.fn(c, 0.6, { duo: 1 });
-      ok(r.width === c.width && r.height === c.height, e.id + ' размер');
-      const a = data(c), b = data(r); let diff = 0; for (let i = 0; i < a.length; i += 40) diff += Math.abs(a[i] - b[i]);
-      ok(diff > 100, e.id + ' не изменил картинку');
+  /* ===== энкодеры в браузере ===== */
+  await loadScript('vendor/jpeg-stream/jpeg-stream.js'); await loadScript('core/png-stream.js');
+  await test('Потоковый JPEG (q100) декодируется браузером с PSNR > 40 дБ', async () => {
+    const W = 333, H = 201, c = U.canvas(W, H), x = c.getContext('2d'); const g = x.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#103080'); g.addColorStop(1, '#f0c040'); x.fillStyle = g; x.fillRect(0, 0, W, H); x.fillStyle = '#e00'; x.fillRect(40, 40, 60, 30);
+    const d = U.ctx(c).getImageData(0, 0, W, H).data, e = new PXJpegStream({ width: W, height: H, quality: 100 }), parts = [e.header()];
+    for (let y = 0; y < H; y += 37) { const n = Math.min(37, H - y); parts.push(e.rows(d.subarray(y * W * 4, (y + n) * W * 4), n)); } parts.push(e.finish());
+    const out = await decode(new Blob(parts, { type: 'image/jpeg' })); ok(out.width === W && out.height === H);
+    const r = diff(c, out); const psnr = 10 * Math.log10(255 * 255 / Math.max(1e-9, (r.mean * r.mean))); ok(r.mean < 1.5, 'средняя ошибка ' + r.mean.toFixed(2)); ok(psnr > 40, 'PSNR ' + psnr.toFixed(1));
+  });
+  await test('Потоковый PNG с альфой декодируется браузером без потерь', async () => {
+    const W = 64, H = 40, c = U.canvas(W, H), x = c.getContext('2d'); x.fillStyle = 'rgba(255,0,0,1)'; x.fillRect(0, 0, 32, 40); x.fillStyle = 'rgba(0,0,255,1)'; x.fillRect(32, 0, 32, 20);
+    for (const forceStored of [false, true]) {
+      const d = U.ctx(c).getImageData(0, 0, W, H).data, e = new PXPngStream({ width: W, height: H, alpha: true, forceStored, exif: PXExif.build({}, W, H) }), parts = [...e.header()];
+      await e.rows(d, H); parts.push(...(await e.finish()));
+      const out = await decode(new Blob(parts, { type: 'image/png' }));
+      ok(px(out, 10, 10).join() === '255,0,0,255' && px(out, 40, 30)[3] === 0 && px(out, 40, 5).join() === '0,0,255,255', 'пиксели ' + (forceStored ? 'stored' : 'deflate'));
     }
   });
-  await test('Рамки: размеры и прозрачные углы', () => {
-    const c = img(400, 300), pad = Math.round(300 * 0.05);
-    const w = PX.effects.frame(c, 'white', 0.05); ok(w.width === 400 + 2 * pad && w.height === 300 + 2 * pad && w._ox === pad);
-    ok(px(w, 2, 2).join() === '255,255,255,255', 'белое поле');
-    const p = PX.effects.frame(c, 'polaroid', 0.05); ok(p.height === 300 + 4 * pad, 'полароид снизу шире');
-    const r = PX.effects.frame(c, 'round', 0.05); ok(r.width === 400 && px(r, 0, 0)[3] === 0, 'скруглённый угол прозрачный');
-    const col = PX.effects.frame(c, 'color', 0.05, '#ff0000'); ok(px(col, 2, 2).slice(0, 3).join() === '255,0,0');
-  });
 
-  /* ===== AI без сети ===== */
-  await test('Ластик заполняет область цветом окружения', () => {
-    const c = U.canvas(300, 300), x = c.getContext('2d'); x.fillStyle = '#2060e0'; x.fillRect(0, 0, 300, 300); x.fillStyle = '#ff0000'; x.fillRect(130, 130, 40, 40);
-    const m = U.canvas(300, 300), mx = m.getContext('2d'); mx.fillStyle = '#fff'; mx.fillRect(122, 122, 56, 56);
-    const r = PX.ai.inpaint(c, m), p = px(r, 150, 150);
-    ok(p[2] > 150 && p[0] < 90, 'центр стал синим: ' + p);
-    ok(px(r, 20, 20).join() === px(c, 20, 20).join(), 'вне маски не тронуто');
-  });
-  await test('Ластик с пустой маской возвращает исходник', () => { const c = img(); ok(PX.ai.inpaint(c, U.canvas(c.width, c.height)) === c); });
-  await test('Качество ×2: размер и предел 3072', () => {
-    const r = PX.ai.upscale(img(500, 400)); ok(r.width === 1000 && r.height === 800, `${r.width}x${r.height}`);
-    const r2 = PX.ai.upscale(U.canvas(2000, 1000)); ok(r2.width === 3072, 'упёрлось в 3072: ' + r2.width);
-    ok(PX.ai.upscale(U.canvas(3000, 100)) === null, 'слишком большое → null');
-  });
-  await test('Автоулучшение: тёмное светлеет, светлое темнеет', () => {
-    const d = U.canvas(100, 100), dx = d.getContext('2d'); dx.fillStyle = '#151515'; dx.fillRect(0, 0, 100, 100);
-    const l = U.canvas(100, 100), lx = l.getContext('2d'); lx.fillStyle = '#f0f0f0'; lx.fillRect(0, 0, 100, 100);
-    ok(PX.ai.autoEnhance(d).exposure > 0.1, 'тёмное'); ok(PX.ai.autoEnhance(l).exposure < -0.05, 'светлое');
-  });
-  await test('Замена фона по маске: прозрачный, цвет, размытие', () => {
-    const c = img(100, 100), m = new Uint8ClampedArray(100 * 100); for (let y = 0; y < 100; y++) for (let x = 0; x < 50; x++) m[y * 100 + x] = 255;
-    const t = PX.ai.applyBackground(c, m, 'transparent'); ok(t.alpha && px(t.canvas, 80, 50)[3] === 0 && px(t.canvas, 20, 50)[3] === 255);
-    const f = PX.ai.applyBackground(c, m, 'color', '#00ff00'); ok(!f.alpha && px(f.canvas, 80, 50).slice(0, 3).join() === '0,255,0');
-    ok(px(f.canvas, 20, 50).slice(0, 3).join() === px(c, 20, 50).slice(0, 3).join(), 'человек не тронут');
-    const g = PX.ai.applyBackground(c, m, 'color', ['#000000', '#ffffff']); ok(px(g.canvas, 99, 99)[0] > 200, 'градиент');
-    const b = PX.ai.applyBackground(c, m, 'blur'); ok(px(b.canvas, 10, 50).join() === px(c, 10, 50).join());
-  });
-
-  /* ===== ретушь (без сети) ===== */
-  function fakeFace() {
-    // 478 точек: эллипс лица + реальные индексы глаз/губ рядом с нужными местами
-    const pts = Array.from({ length: 478 }, (_, i) => ({ x: 0.5 + 0.15 * Math.cos(i), y: 0.5 + 0.2 * Math.sin(i) }));
-    pts[234] = { x: 0.35, y: 0.5 }; pts[454] = { x: 0.65, y: 0.5 }; pts[33] = { x: 0.4, y: 0.42 }; pts[133] = { x: 0.46, y: 0.42 }; pts[263] = { x: 0.6, y: 0.42 }; pts[362] = { x: 0.54, y: 0.42 };
-    return pts;
+  /* ===== конвейер: тайлы, превью, разрешение ===== */
+  await test('Открытие фото 1600×1200 в редакторе', async () => { await A.openBlob(await jpeg(1600, 1200), 'filters', 'тест'); await settle(); ok(E.src.w === 1600 && $('#view').width > 0); });
+  const heavy = (n) => {
+    n.color.adj = { grain: 0.5, vignette: 0.4, sharpen: 0.5, contrast: 0.2 }; n.color.filter = { id: 'film', k: 1 };
+    n.frame = { type: 'polaroid', pct: 0.05, color: '#fff' }; n.geo.straighten = 7; n.geo.rot = 1; n.geo.crop = { x: 0.05, y: 0.1, w: 0.85, h: 0.8 };
+    n.ops = [{ id: 'a', type: 'effect', fx: 'glow', s: 0.8, duo: 0 }, { id: 'b', type: 'effect', fx: 'pixel', s: 0.3 }, { id: 'c', type: 'effect', fx: 'glitch', s: 0.5 }, { id: 'd', type: 'effect', fx: 'cartoon', s: 0.5 }, { id: 'e', type: 'erase', strokes: [{ pts: [[0.5, 0.45], [0.55, 0.5]], w: 0.03 }] }];
+    n.layers = [D.newLayer('drawing', { strokes: [{ pts: [[0.1, 0.9], [0.5, 0.6], [0.9, 0.9]], w: 0.01, color: '#ff3b5c', mode: 'neon' }] }),
+      D.newLayer('text', { x: 0.5, y: 0.3, size: 0.08, rot: 0.4, scale: 1, text: 'Тайлы', color: '#ffd60a', font: 2, bold: true, outline: true, shadow: true, bg: true })];
+  };
+  // Расхождения у границ тайлов (±3 px) — признак шва; разбросанные по штриху — разница сглаживания движка.
+  function seams(a, b, tile, thr = 8) {
+    const A = U.ctx(a).getImageData(0, 0, a.width, a.height).data, B = U.ctx(b).getImageData(0, 0, b.width, b.height).data;
+    let over = 0, edge = 0, mx = 0, n = 0;
+    for (let i = 0; i < A.length; i++) { if (i % 4 === 3) continue; n++; const d = Math.abs(A[i] - B[i]); if (d > mx) mx = d; if (d > thr) { over++; const q = i >> 2, x = q % a.width, y = (q / a.width) | 0; if (Math.min(x % tile, tile - (x % tile), y % tile, tile - (y % tile)) <= 3) edge++; } }
+    return { over, edge, mx, n };
   }
-  await test('Ретушь без лиц не меняет фото', () => {
-    const c = img(), r = PX.beauty.apply(c, [], { smooth: 1, teeth: 1 });
-    const a = data(c), b = data(r); for (let i = 0; i < a.length; i += 97) ok(a[i] === b[i], 'пиксель ' + i);
+  await test('Тайловый экспорт без швов: тайлы 256 px = один кусок (эффекты, ластик, геометрия, рамка, цвет)', async () => {
+    withDoc((n) => { heavy(n); n.layers = []; });
+    const a = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
+    ok(a.width === b.width && a.height === b.height);
+    const r = seams(a, b, 256); ok(r.over === 0 && r.mx <= 6, `расхождений ${r.over}, макс ${r.mx}`);
   });
-  await test('Ретушь со всеми ползунками отрабатывает и меняет фото', () => {
-    const c = img(600, 600), r = PX.beauty.apply(c, [fakeFace()], { smooth: 0.8, whiten: 0.6, slim: 0.6, bigEyes: 0.6, eyes: 0.6, teeth: 0.6, lips: 0.7, lipColor: [200, 40, 80] });
-    ok(r.width === 600 && r.height === 600);
-    const a = data(c), b = data(r); let diff = 0; for (let i = 0; i < a.length; i += 4) diff += Math.abs(a[i] - b[i]);
-    ok(diff > 1000, 'изменения: ' + diff);
+  await test('Слои (текст, неон) на тайлах: нет швов на границах тайлов', async () => {
+    withDoc((n) => { heavy(n); n.ops = []; });
+    const a = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
+    const r = seams(a, b, 256); ok(r.edge < r.n * 0.00005, `у границ тайлов ${r.edge} из ${r.over} расхождений (макс ${r.mx})`); ok(r.over < r.n * 0.001, `всего расхождений ${r.over}`);
+  });
+  for (const fx of PX.effects.list.map((e) => e.id)) await test(`Эффект «${PX.effects.get(fx).name}»: без швов на тайлах`, async () => {
+    withDoc((n) => { n.geo = G.defGeo(); n.frame = { type: 'none' }; n.layers = []; n.color = { adj: {}, filter: { id: 'none', k: 1 } }; n.ops = [{ id: 'x' + fx, type: 'effect', fx, s: 0.7, duo: 1 }]; });
+    const a = await decode((await A.exportNow({ format: 'png', tile: 200 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
+    const r = diff(a, b, 8); ok(r.over / r.n < 0.0002, `${fx}: заметных расхождений ${r.over}, макс ${r.mx}`);
+  });
+  await test('Превью совпадает с экспортом (уменьшенный экспорт ≈ превью)', async () => {
+    withDoc((n) => { heavy(n); n.color.adj.grain = 0; n.ops = n.ops.filter((o) => o.fx !== 'glitch' && o.fx !== 'pixel'); n.layers = []; });
+    const ex = await decode((await A.exportNow({ format: 'png' })).blob), v = $('#view');
+    const small = U.canvas(v.width, v.height); small.getContext('2d').drawImage(ex, 0, 0, v.width, v.height);
+    const r = diff(small, v, 30); ok(r.mean < 4, 'средняя разница ' + r.mean.toFixed(2)); ok(r.over / r.n < 0.01, 'сильных расхождений ' + r.over);
+  });
+  await test('Экспорт в оригинальном разрешении (12 Мп, 4032×3024) с EXIF', async () => {
+    await A.openBlob(await jpeg(4032, 3024), 'filters', '12мп'); await settle();
+    withDoc((n) => { n.color.filter = { id: 'vivid', k: 1 }; n.layers = [D.newLayer('text', { x: 0.5, y: 0.5, size: 0.05, rot: 0, scale: 1, text: 'Pixa', color: '#fff', font: 0, bold: true })]; });
+    const r = await A.exportNow({ format: 'jpeg' });
+    ok(r.width === 4032 && r.height === 3024, `${r.width}x${r.height}`);
+    const head = new Uint8Array(await r.blob.slice(0, 4096).arrayBuffer()), sz = PXExif.jpegSize(head.buffer);
+    ok(sz && sz.w === 4032 && sz.h === 3024, 'SOF ' + JSON.stringify(sz)); ok(PXExif.parse(head.buffer).orientation === 1, 'Orientation=1');
+  });
+  await test('Прозрачный фон → PNG с альфой; JPG заливает белым', async () => {
+    await A.openBlob(await jpeg(400, 300), 'filters', 'альфа'); await settle();
+    const m = U.canvas(E.src.proxy.width, E.src.proxy.height), mx = m.getContext('2d'); mx.fillStyle = '#000'; mx.fillRect(0, 0, m.width / 2, m.height);
+    E.an.personMask = m;
+    withDoc((n) => { n.ops = [{ id: 'bg1', type: 'bg', mode: 'transparent' }]; });
+    ok(D.hasAlpha(E.doc));
+    const p = await decode((await A.exportNow({ format: 'png' })).blob); ok(px(p, 300, 150)[3] < 10 && px(p, 100, 150)[3] > 245, 'альфа ' + px(p, 300, 150) + ' / ' + px(p, 100, 150));
+    const j = await decode((await A.exportNow({ format: 'jpeg' })).blob); const w = px(j, 300, 150); ok(w[0] > 245 && w[1] > 245 && w[2] > 245, 'белый ' + w);
   });
 
-  /* ===== коллаж ===== */
-  await test('Коллаж: все раскладки 1–9 фото без перекрытий и дыр', () => {
-    for (let n = 1; n <= 9; n++) for (const lay of PX.collage._layoutsFor(n)) {
-      ok(lay.length === n, `n=${n} ячеек ${lay.length}`);
-      let area = 0; for (const [x, y, w, h] of lay) { ok(x >= -1e-9 && y >= -1e-9 && x + w <= 1 + 1e-9 && y + h <= 1 + 1e-9, 'внутри'); area += w * h; }
-      if (n <= 6 || Math.ceil(Math.sqrt(n)) * Math.ceil(n / Math.ceil(Math.sqrt(n))) === n) near(area, 1, 1e-6, `n=${n} площадь`);
-    }
+  /* ===== интерфейс ===== */
+  await test('Все вкладки открываются без ошибок', async () => {
+    await A.openBlob(await jpeg(1600, 1200), 'filters', 'ui'); await settle();
+    for (const t of ['crop', 'filters', 'adjust', 'erase', 'effects', 'text', 'stickers', 'draw', 'frame', 'filters']) { click(`[data-tab="${t}"]`); await settle(); ok(E.tab === t && $('#panel').innerHTML.length > 20, t); }
   });
-  await test('Коллаж: открыть 3 фото, поменять местами, перейти в редактор', async () => {
+  await test('Фильтр и настройка: черновик, коммит, отмена и возврат', async () => {
+    click('[data-act="filter"][data-v="bw"]'); ok(E.doc.color.filter.id === 'bw');
+    click('[data-tab="adjust"]'); click('[data-act="adjkey"][data-v="contrast"]');
+    input('[data-in="adj"]', 40); ok(E.draft && !E.doc.color.adj.contrast, 'пока черновик'); input('[data-in="adj"]', 40, true); near(E.doc.color.adj.contrast, 0.4, 1e-9);
+    const h = E.hist.i; click('#b-undo'); ok(!E.doc.color.adj.contrast); click('#b-redo'); ok(E.hist.i === h && E.doc.color.adj.contrast === 0.4);
+    click('[data-act="autoenh"]'); ok(Object.keys(E.doc.color.adj).length >= 5);
+  });
+  await test('Миниатюры фильтров отрисованы', async () => { click('[data-tab="filters"]'); await waitFor(() => $$('#thumbs canvas').every((c) => c.width === 136), 4000, 'миниатюры'); });
+  await test('Обрезка: пропорция 1:1, поворот, выпрямление, сброс', async () => {
+    click('[data-tab="crop"]'); await settle(); ok(!$('#crop').hidden, 'рамка обрезки видна');
+    click('[data-act="ratio"][data-v="1"]'); const c = E.doc.geo.crop, info = G.info(E.doc.geo, E.src.w, E.src.h); near(c.w * info.pw, c.h * info.ph, 2, '1:1');
+    click('[data-act="rot-r"]'); ok(E.doc.geo.rot === 1);
+    input('[data-in="straight"]', 12, true); ok(E.doc.geo.straighten === 12);
+    click('[data-tab="filters"]'); await settle(); const i2 = G.info(E.doc.geo, E.src.w, E.src.h); near(i2.gw, i2.gh, 2, 'кадр квадратный');
+    const ex = await A.exportNow({ format: 'jpeg' }); near(ex.width, ex.height, 2, 'экспорт квадратный');
+    click('[data-tab="crop"]'); click('[data-act="geo-reset"]'); ok(E.doc.geo.rot === 0 && E.doc.geo.crop.w === 1);
+  });
+  await test('Текст: добавить, перетащить, масштаб двумя пальцами, отмена', async () => {
+    click('[data-tab="text"]'); click('[data-act="add-text"]'); await settle();
+    const id = E.sel, L = () => D.findLayer(E.doc, id).layer; ok(L().kind === 'text');
+    input('#txt', 'a</textarea><b>x</b> & "q"', true); ok(L().text.startsWith('a</textarea>'));
+    click('[data-act="tg"][data-v="outline"]'); ok(L().outline && $('#txt').value === 'a</textarea><b>x</b> & "q"', 'спецсимволы');
+    ok($$('[data-act="font"]').length === 7 && $$('[data-act="font"]').every((f) => f.style.fontFamily.length > 3), 'шрифты');
+    await settle();
+    const v = $('#view'), r0 = v.getBoundingClientRect(), [cx, cy] = M.apply(E.P.base, L().x * E.src.w, L().y * E.src.h);
+    const fx = cx / v.width, fy = cy / v.height, x0 = L().x;
+    ptr('pointerdown', fx, fy, 1); ptr('pointermove', fx + 0.1, fy, 1); ptr('pointerup', fx + 0.1, fy, 1);
+    ok(L().x > x0 + 0.05, 'сдвинулся: ' + x0 + ' → ' + L().x); await settle();
+    const [cx2, cy2] = M.apply(E.P.base, L().x * E.src.w, L().y * E.src.h), gx = cx2 / v.width, gy = cy2 / v.height;
+    ptr('pointerdown', gx, gy, 1); ptr('pointerdown', gx + 0.05, gy, 2); ptr('pointermove', gx + 0.15, gy + 0.05, 2); ptr('pointerup', gx + 0.15, gy + 0.05, 2); ptr('pointerup', gx, gy, 1);
+    ok(L().scale > 2, 'масштаб ' + L().scale); ok(Math.abs(L().rot) > 0.2, 'поворот ' + L().rot);
+    click('#b-undo'); near(L().scale, 1, 1e-9, 'отмена масштаба');
+  });
+  await test('Рисунок: штрих — отдельный слой, второй палец не рвёт штрих', async () => {
+    click('[data-tab="draw"]'); await settle(); const n0 = E.doc.layers.length;
+    ptr('pointerdown', 0.2, 0.2, 1); ptr('pointermove', 0.3, 0.3, 1); ptr('pointermove', 0.4, 0.3, 1); ptr('pointerup', 0.4, 0.3, 1);
+    ok(E.doc.layers.length === n0 + 1 && E.doc.layers[n0].kind === 'drawing' && E.doc.layers[n0].strokes[0].pts.length === 3, 'слой рисунка');
+    ptr('pointerdown', 0.5, 0.5, 1); ptr('pointermove', 0.6, 0.6, 1); ptr('pointerup', 0.6, 0.6, 1);
+    ok(E.doc.layers.length === n0 + 1 && E.doc.layers[n0].strokes.length === 2, 'тот же сеанс — тот же слой');
+    click('[data-tab="text"]'); click('[data-tab="draw"]');
+    ptr('pointerdown', 0.7, 0.2, 1); ptr('pointerup', 0.7, 0.2, 1); ok(E.doc.layers.length === n0 + 2, 'новый сеанс — новый слой');
+  });
+  await test('Слои: видимость, дублировать, объединить вниз и все, перетаскивание', async () => {
+    click('#b-layers'); await sleep(30); const n = E.doc.layers.length; ok($$('.lrow').length === n, 'строк ' + $$('.lrow').length);
+    const top = E.doc.layers[n - 1].id;
+    click(`[data-lact="vis"][data-id="${top}"]`); ok(!D.findLayer(E.doc, top).layer.visible); click(`[data-lact="vis"][data-id="${top}"]`);
+    click(`[data-pick="${top}"]`); click('[data-lact="dup"]'); ok(E.doc.layers.length === n + 1, 'дубль');
+    input('[data-in="lop"]', 50, true); near(D.findLayer(E.doc, E.sel).layer.opacity, 0.5, 1e-9, 'непрозрачность');
+    const sel = $('[data-lin="blend"]'); sel.value = 'multiply'; sel.dispatchEvent(new Event('change', { bubbles: true })); ok(D.findLayer(E.doc, E.sel).layer.blend === 'multiply');
+    const before = E.doc.layers.map((l) => l.id).join();
+    const h = $('[data-drag]'), r = h.getBoundingClientRect();
+    h.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 9, clientX: r.left + 5, clientY: r.top + 5, bubbles: true }));
+    h.dispatchEvent(new PointerEvent('pointerup', { pointerId: 9, clientX: r.left + 5, clientY: r.top + 5 + 2.2 * (r.height + 12), bubbles: true }));
+    ok(E.doc.layers.map((l) => l.id).join() !== before, 'порядок изменился');
+    click('[data-lact="mdown"]'); ok(E.doc.layers.some((l) => l.kind === 'group'), 'группа');
+    click('[data-lact="mall"]'); ok(E.doc.layers.length === 1 && E.doc.layers[0].kind === 'group', 'всё объединено');
+    const ex = await A.exportNow({ format: 'png' }); ok(ex.width > 0);
+    click('[data-lact="close"]');
+  });
+  await test('Удаление объекта кистью', async () => {
+    const c = U.canvas(400, 400), x = c.getContext('2d'); x.fillStyle = '#3070d0'; x.fillRect(0, 0, 400, 400); x.fillStyle = '#ff0000'; x.fillRect(190, 190, 20, 20);
+    await A.openBlob(await new Promise((r) => c.toBlob(r, 'image/png')), 'erase', 'ластик'); await settle();
+    input('[data-in="esize"]', 15); ptr('pointerdown', 0.48, 0.5, 7); ptr('pointermove', 0.52, 0.5, 7); ptr('pointerup', 0.52, 0.5, 7);
+    ok(E.erase.length === 1); click('[data-act="erase-do"]'); await waitFor(() => E.doc.ops.some((o) => o.type === 'erase') && $('#busy').hidden, 8000, 'стирание');
+    const v = $('#view'), p = px(v, v.width / 2, v.height / 2); ok(p[0] < 120 && p[2] > 150, 'красное убрано: ' + p);
+    const ex = await decode((await A.exportNow({ format: 'png' })).blob), q = px(ex, 200, 200); ok(q[0] < 120 && q[2] > 150, 'и на экспорте: ' + q);
+  });
+  await test('Эффект: превью, применить, стек, удалить', async () => {
+    click('[data-tab="effects"]'); click('[data-act="eff"][data-v="glitch"]'); ok(E.draft, 'черновик');
+    click('#b-save'); await sleep(50); ok(!E.draft && E.doc.ops.some((o) => o.fx === 'glitch'), 'сохранение применяет черновик');
+    await waitFor(() => $('#sv-share') || /Ошибка/.test(($('#sv-info') || {}).textContent || ''), 15000, 'экспорт'); ok($('#sv-share'), $('#sv-info').textContent);
+    click('#sv-close');
+    click('[data-act="eff"][data-v="sketch"]'); input('[data-in="effs"]', 30); click('[data-act="draft-ok"]');
+    ok(E.doc.ops.filter((o) => o.type === 'effect').length === 2, 'два эффекта в стеке');
+    click('[data-act="eff-del"]'); ok(E.doc.ops.filter((o) => o.type === 'effect').length === 1, 'удалён');
+  });
+  await test('Рамка: применить и отменить', async () => {
+    click('[data-tab="frame"]'); click('[data-act="ftype"][data-v="polaroid"]'); input('[data-in="fpct"]', 8); click('[data-act="draft-ok"]');
+    ok(E.doc.frame.type === 'polaroid'); const ex = await A.exportNow({ format: 'jpeg' }); ok(ex.height > ex.width, 'полароид вытянут вниз');
+    click('[data-act="ftype"][data-v="none"]'); click('[data-act="draft-no"]'); ok(E.doc.frame.type === 'polaroid', 'отмена черновика');
+  });
+  await test('Сравнение (удержание) и шторка', async () => {
+    const b = $('#b-cmp'); b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); ok(E.cmp); b.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); ok(!E.cmp);
+    click('#b-split'); await settle(); ok(!$('#orig').hidden && !$('#split').hidden && $('#orig').width > 0); click('#b-split'); ok(E.split == null);
+  });
+  await test('Дополнительно: формат и качество сохраняются', async () => {
+    click('#b-more'); click('[data-seg="quality"] [data-v="hd"]'); click('[data-seg="format"] [data-v="png"]'); input('[data-in="jq"]', 90);
+    ok(E.prefs.quality === 'hd' && E.prefs.format === 'png' && E.prefs.jpegQ === 90); click('[data-close]');
+    E.prefs.quality = 'original'; E.prefs.format = 'auto'; E.prefs.jpegQ = 100;
+  });
+  await test('Проекты: автосохранение и полное восстановление с историей', async () => {
+    await A.openBlob(await jpeg(800, 600), 'filters', 'проект'); await settle();
+    click('[data-act="filter"][data-v="noir"]'); withDoc((n) => { n.layers.push(D.newLayer('text', { x: 0.3, y: 0.3, size: 0.05, rot: 0, scale: 1, text: 'Черновик', color: '#fff', font: 0 })); });
+    const id = E.proj.id, hi = E.hist.i; await A.saveProject();
+    const list = await PXDB.listProjects(); ok(list.some((p) => p.id === id && p.thumb), 'в списке с миниатюрой');
+    A.closeEditor(); await A.openProject(id); await settle();
+    ok(E.doc.color.filter.id === 'noir' && E.doc.layers[0].text === 'Черновик', 'документ'); ok(E.hist.i === hi, 'история');
+    click('#b-undo'); ok(!E.doc.layers.length, 'отмена после открытия'); click('#b-redo');
+    await PXDB.deleteProject(id); ok(!(await PXDB.getProject(id)));
+  });
+  await test('Коллаж открывается как новый проект', async () => {
     const files = [];
     for (const col of ['#f00', '#0f0', '#00f']) { const c = U.canvas(300, 300), x = c.getContext('2d'); x.fillStyle = col; x.fillRect(0, 0, 300, 300); files.push(new File([await new Promise((r) => c.toBlob(r))], 'a.png', { type: 'image/png' })); }
-    let out = null; await PX.collage.open(files, (c) => { out = c; });
-    ok(!$('#collage').classList.contains('hidden'), 'экран коллажа виден');
-    const cv = $('#ccv'), r = cv.getBoundingClientRect();
-    const tap = (xf, yf) => cv.dispatchEvent(new MouseEvent('click', { clientX: r.left + xf * r.width, clientY: r.top + yf * r.height, bubbles: true }));
-    tap(0.25, 0.5); tap(0.75, 0.25); // поменять 1 и 2
-    click('#c-done'); ok(out && out.width === 2600 && out.height === 2600, 'итог 2600×2600');
-    const p = px(out, 400, 1300); ok(p[1] > 200 && p[0] < 50, 'слева теперь зелёное: ' + p);
-  });
-
-  /* ===== редактор: сценарии ===== */
-  await test('Редактор: большое фото ограничивается 3072 px', async () => { await openEd(U.canvas(5000, 2500), 'filters'); ok(S.base.width === 3072 && S.base.height === 1536); });
-  await test('Все вкладки открываются без ошибок', async () => {
-    await openEd(img(800, 600), 'filters');
-    for (const t of ['crop', 'filters', 'adjust', 'ai', 'effects', 'text', 'stickers', 'draw', 'frame', 'filters']) { click(`[data-tab="${t}"]`); await sleep(30); ok(S.tab === t && $('#panel').innerHTML.length > 20, t); }
-  });
-  await test('Фильтр и настройка попадают в итоговые параметры и историю', async () => {
-    click('[data-tab="filters"]'); click('[data-act="filter"][data-v="bw"]');
-    ok(PXApp.finalParams().saturation === -1);
-    click('[data-tab="adjust"]'); click('[data-act="adjkey"][data-v="contrast"]');
-    input('[data-in="adj"]', 40, true); near(S.adj.contrast, 0.4, 1e-9);
-    near(PXApp.finalParams().contrast, 0.55, 1e-9, 'контраст = 0.4 + 0.15 от Ч/Б');
-    const h = S.hi; click('#b-undo'); near(S.adj.contrast || 0, 0, 1e-9, 'undo'); click('#b-redo'); ok(S.hi === h, 'redo');
-  });
-  await test('Миниатюры фильтров отрисованы', async () => {
-    click('[data-tab="filters"]'); await waitFor(() => $$('#thumbs canvas').every((c) => c.width === 136), 3000, 'миниатюры');
-  });
-  await test('Текст со спецсимволами не ломает панель, шрифты на месте', async () => {
-    click('[data-tab="text"]'); click('[data-act="add-text"]');
-    input('#txt', 'a</textarea><b>x</b> & "q"', true);
-    click('[data-act="tg"][data-v="outline"]');
-    ok($('#txt').value === 'a</textarea><b>x</b> & "q"', 'текст: ' + $('#txt').value);
-    const fonts = $$('[data-act="font"]'); ok(fonts.length === 7, 'шрифтов ' + fonts.length);
-    for (const f of fonts) ok(f.style.fontFamily.length > 3, 'font-family ' + f.textContent);
-    click('[data-act="font"][data-v="3"]'); ok(S.sel.font === 3);
-  });
-  await test('Стикер: перемещение и масштаб двумя пальцами', async () => {
-    click('[data-tab="stickers"]'); click('[data-act="emoji"]');
-    const st = S.sel, h0 = S.hist.length, fx = st.x / S.base.width, fy = st.y / S.base.height;
-    ptr('pointerdown', fx, fy, 1); ptr('pointermove', fx + 0.1, fy, 1); ptr('pointerup', fx + 0.1, fy, 1);
-    near(st.x / S.base.width, fx + 0.1, 0.01, 'сдвиг');
-    const nx = st.x / S.base.width;
-    ptr('pointerdown', nx, fy, 1); ptr('pointerdown', nx + 0.05, fy, 2); ptr('pointermove', nx + 0.15, fy + 0.05, 2); ptr('pointerup', nx + 0.15, fy + 0.05, 2); ptr('pointerup', nx, fy, 1);
-    ok(st.scale > 2, 'масштаб ' + st.scale); ok(Math.abs(st.rot) > 0.2, 'поворот ' + st.rot); ok(S.hist.length > h0, 'в истории');
-  });
-  await test('Рисунок: второй палец не рвёт штрих, отмена штриха', async () => {
-    click('[data-tab="draw"]'); const n0 = S.overlays.filter((o) => o.type === 'stroke').length, h0 = S.hist.length;
-    ptr('pointerdown', 0.2, 0.2, 1); ptr('pointermove', 0.3, 0.3, 1); ptr('pointerdown', 0.8, 0.8, 2); ptr('pointermove', 0.9, 0.9, 2); ptr('pointermove', 0.4, 0.3, 1); ptr('pointerup', 0.9, 0.9, 2); ptr('pointerup', 0.4, 0.3, 1);
-    const strokes = S.overlays.filter((o) => o.type === 'stroke');
-    ok(strokes.length === n0 + 1, 'штрихов ' + strokes.length); ok(strokes[strokes.length - 1].pts.length === 3, 'точек ' + strokes[strokes.length - 1].pts.length);
-    ok(S.hist.length === h0 + 1);
-    click('[data-act="stroke-undo"]'); ok(S.overlays.filter((o) => o.type === 'stroke').length === n0);
-    const h1 = S.hist.length; click('[data-act="stroke-undo"]'); ok(S.hist.length === h1, 'пустая отмена не пишет в историю');
-  });
-  await test('Обрезка 1:1 сдвигает оверлеи, «Исходное» подсвечивается', async () => {
-    click('[data-tab="crop"]'); click('[data-act="ratio"][data-v="-1"]');
-    ok($('[data-act="ratio"][data-v="-1"]').classList.contains('on'), 'чип «Исходное» активен');
-    click('[data-act="ratio"][data-v="1"]');
-    const W = S.base.width, H = S.base.height, st = S.overlays.find((o) => o.type === 'sticker'), x0 = st.x;
-    click('[data-act="crop-apply"]');
-    ok(S.base.width === Math.min(W, H) && S.base.height === Math.min(W, H), `${S.base.width}x${S.base.height}`);
-    near(st.x, x0 - (W - H) / 2, 1.5, 'стикер сдвинут');
-  });
-  await test('Поворот 90° меняет размеры и переносит оверлеи; undo после поворота не ломает обрезку', async () => {
-    await openEd(img(800, 400), 'stickers'); click('[data-act="emoji"]'); const st = S.sel; st.x = 100; st.y = 50;
-    click('[data-tab="crop"]'); click('[data-act="rot-r"]');
-    ok(S.base.width === 400 && S.base.height === 800);
-    const st2 = S.overlays[0]; near(st2.x, 400 - 50, 0.5); near(st2.y, 100, 0.5); near(st2.rot, Math.PI / 2, 1e-6);
-    click('#b-undo'); ok(S.base.width === 800);
-    ok(S.cr.x + S.cr.w <= S.base.width && S.cr.y + S.cr.h <= S.base.height, 'рамка обрезки внутри фото');
-    const xb = S.overlays[0].x; click('[data-act="flip-h"]'); near(S.overlays[0].x, 800 - xb, 0.5, 'зеркало');
-  });
-  await test('Выпрямление: превью и применение', async () => {
-    const h = S.hist.length, W = S.base.width;
-    input('[data-in="straight"]', 10); await waitFor(() => S.temp, 2000, 'превью');
-    click('[data-act="pend-ok"]'); await waitFor(() => !S.pend && S.hist.length === h + 1, 5000, 'применение');
-    ok(S.base.width === W, 'размер тот же');
-  });
-  await test('Эффект: нельзя сохранить с незавершённым превью, потом применяется', async () => {
-    click('[data-tab="effects"]'); ok(!$('[data-act="eff"].on'), 'при входе ничего не выбрано');
-    const b0 = S.base; click('[data-act="eff"][data-v="glitch"]'); await waitFor(() => S.temp, 2000, 'превью');
-    click('#b-save'); ok($('#modal').classList.contains('hidden'), 'модалка не открылась'); ok(!$('#toast').classList.contains('hidden'), 'подсказка');
-    click('[data-act="pend-ok"]'); await waitFor(() => !S.pend && S.base !== b0, 5000, 'применение');
-  });
-  await test('Рамка «Полароид» на большом фото не превышает 3072 px', async () => {
-    await openEd(U.canvas(3072, 3072), 'stickers'); click('[data-act="emoji"]'); const st = S.sel, x0 = st.x;
-    click('[data-tab="frame"]'); ok(S.frame.type === 'none');
-    click('[data-act="ftype"][data-v="polaroid"]'); input('[data-in="fpct"]', 10);
-    await waitFor(() => S.temp, 3000, 'превью'); click('[data-act="pend-ok"]'); await waitFor(() => !S.pend && S.hist.length === 3, 8000, 'применение');
-    ok(Math.max(S.base.width, S.base.height) <= 3072, `${S.base.width}x${S.base.height}`);
-    const k = 3072 / (3072 + 4 * 307); near(S.overlays[0].x, (x0 + 307) * k, 3, 'стикер пересчитан'); near(S.overlays[0].scale, k, 0.01);
-  });
-  await test('AI: ластик через интерфейс', async () => {
-    const c = U.canvas(400, 400), x = c.getContext('2d'); x.fillStyle = '#3070d0'; x.fillRect(0, 0, 400, 400); x.fillStyle = '#ff0000'; x.fillRect(190, 190, 20, 20);
-    await openEd(c, 'ai'); click('[data-act="erase-on"]'); input('[data-in="ebrush"]', 15);
-    ptr('pointerdown', 0.48, 0.5, 7); ptr('pointermove', 0.52, 0.5, 7); ptr('pointerup', 0.52, 0.5, 7);
-    ok(S.erase.length === 1); click('[data-act="erase-do"]'); await waitFor(() => S.hist.length === 2, 8000, 'стирание'); await idle();
-    const p = px(S.base, 200, 200); ok(p[0] < 120 && p[2] > 150, 'красный квадрат убран: ' + p);
-  });
-  await test('AI: автоулучшение и качество ×2 через интерфейс', async () => {
-    click('[data-act="erase-off"]'); click('[data-act="autoenh"]'); ok(Object.keys(S.adj).length > 3);
-    click('[data-act="upscale"]'); await waitFor(() => S.base.width === 800, 8000, 'апскейл'); await idle();
-  });
-  await test('Экспорт JPG и PNG', async () => {
-    click('#b-save'); await waitFor(() => !$('#modal').classList.contains('hidden') && $('#m-img').src.startsWith('blob:'), 8000, 'jpg'); await idle();
-    ok(/800×800/.test($('#m-info').textContent), $('#m-info').textContent);
-    const s0 = $('#m-img').src;
-    click('[data-fmt="png"]'); await waitFor(() => $('#m-img').src !== s0, 5000, 'png');
-    const blob = await (await fetch($('#m-img').src)).blob(); ok(blob.type === 'image/png' && blob.size > 1000, blob.type + ' ' + blob.size);
-    const s1 = $('#m-img').src; click('[data-fmt="jpeg"]'); await waitFor(() => $('#m-img').src !== s1, 5000, 'jpg'); click('#m-close');
-  });
-  await test('Экспорт сохраняет прозрачность в PNG и заливает белым в JPG', async () => {
-    const c = U.canvas(50, 50), x = c.getContext('2d'); x.fillStyle = '#f00'; x.fillRect(0, 0, 25, 50);
-    await openEd(c, 'filters'); S.hasAlpha = true;
-    ok(px(PXApp.flatten('png'), 40, 25)[3] === 0, 'png прозрачный');
-    ok(px(PXApp.flatten('jpeg'), 40, 25).join() === '255,255,255,255', 'jpg белый');
-    ok(px(PXApp.flatten('png'), 10, 25).slice(0, 3).join() === '255,0,0', 'красная часть на месте');
-  });
-  await test('Офлайн: все файлы из sw.js доступны', async () => {
-    const txt = await (await fetch('sw.js', { cache: 'no-store' })).text();
-    const list = JSON.parse(txt.match(/SHELL = (\[[^\]]+\])/)[1].replace(/'/g, '"'));
-    for (const f of list) { const r = await fetch(f, { cache: 'no-store' }); ok(r.ok, f + ' ' + r.status); }
+    let out = null; await PX.collage.open(files, (c) => { out = c; }); click('#c-done'); ok(out && out.width === 2600);
+    await A.openBlob(await new Promise((r) => out.toBlob(r, 'image/png')), 'filters', 'Коллаж'); ok(E.src.w === 2600);
   });
 
   /* ===== нейросети (нужен интернет) ===== */
   if (withModels) {
     let portrait = null;
-    await test('Модели: загрузка портрета', async () => {
+    await test('Модели: портрет загружается', async () => {
       const im = new Image(); im.crossOrigin = 'anonymous'; im.src = 'https://storage.googleapis.com/mediapipe-assets/portrait.jpg'; await im.decode();
-      portrait = U.canvas(im.naturalWidth, im.naturalHeight); portrait.getContext('2d').drawImage(im, 0, 0);
+      const c = U.canvas(im.naturalWidth, im.naturalHeight); c.getContext('2d').drawImage(im, 0, 0); portrait = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95));
     });
-    await test('Модели: поиск лица (MediaPipe Face Landmarker)', async () => {
-      const f = await PX.beauty.detect(portrait); ok(f.length === 1 && f[0].length >= 468, 'лиц ' + f.length);
+    await test('Модели: ретушь через интерфейс и экспорт', async () => {
+      await A.openBlob(portrait, 'retouch', 'портрет'); await waitFor(() => E.an.faces && E.an.faces.length === 1 && $('#busy').hidden, 40000, 'лица');
+      input('[data-in="bp:smooth"]', 70); input('[data-in="bp:bigEyes"]', 40); click('[data-act="draft-ok"]');
+      ok(E.doc.ops.some((o) => o.type === 'retouch' && o.bp.smooth === 0.7)); const ex = await A.exportNow({ format: 'jpeg' }); ok(ex.width === E.src.w);
     });
-    await test('Модели: маска человека (MediaPipe Selfie Segmenter)', async () => {
-      const m = await PX.ai.personMask(portrait), w = portrait.width, h = portrait.height;
-      ok(m[Math.round(h * 0.3) * w + Math.round(w * 0.5)] > 200, 'лицо — человек'); ok(m[5 * w + 5] < 50, 'угол — фон');
-    });
-    await test('Модели: ретушь через интерфейс', async () => {
-      await openEd(portrait, 'retouch'); await waitFor(() => S.facesFor === S.base, 30000, 'лица'); await idle();
-      input('[data-in="bp:smooth"]', 60); await waitFor(() => S.temp, 3000, 'превью');
-      click('[data-act="pend-ok"]'); await waitFor(() => S.hist.length === 2, 8000, 'применение');
-      ok(S.facesFor === S.base, 'лица остаются валидными после ретуши');
-    });
-    await test('Модели: размытие фона через интерфейс', async () => {
-      click('[data-tab="ai"]'); click('[data-act="bg-on"]'); click('[data-act="bg"][data-v="blur"]');
-      await waitFor(() => S.hist.length === 3, 30000, 'фон'); await idle();
+    await test('Модели: маска человека, размытие и прозрачный фон', async () => {
+      click('[data-tab="bg"]'); await waitFor(() => E.an.personMask && $('#busy').hidden, 40000, 'маска');
+      click('[data-act="bg"][data-v="blur"]'); await waitFor(() => E.doc.ops.some((o) => o.type === 'bg') && $('#busy').hidden, 15000, 'фон');
+      click('[data-act="bg"][data-v="transparent"]'); await waitFor(() => E.doc.ops.some((o) => o.mode === 'transparent') && $('#busy').hidden, 15000, 'прозрачный');
+      const p = await decode((await A.exportNow({ format: 'png' })).blob); ok(px(p, 5, 5)[3] < 20, 'угол прозрачный'); ok(px(p, p.width / 2, Math.round(p.height * 0.3))[3] > 230, 'лицо непрозрачное');
     });
   }
 
-  PXApp.closeEditor && PXApp.closeEditor();
-  $('#collage').classList.add('hidden');
+  try { if (E.proj) await PXDB.deleteProject(E.proj.id); } catch (e) {}
+  A.closeEditor();
   const passed = results.filter((r) => r.ok).length, failed = results.length - passed;
   window.__TEST__ = { passed, failed, results };
   const box = document.createElement('div');
   box.style.cssText = 'position:fixed;inset:0;z-index:999;background:#0b0b0d;color:#eee;overflow:auto;padding:16px;font:13px/1.45 -apple-system,monospace;-webkit-user-select:text;user-select:text';
-  box.innerHTML = `<h2 style="margin:0 0 10px;color:${failed ? '#fe2c55' : '#25f4ee'}">Тесты: ${passed} из ${results.length} прошли${failed ? `, ${failed} упали` : ''}</h2>` +
-    (withModels ? '' : '<p style="color:#8d8d96">Нейросети не проверялись. Добавьте к адресу &models</p>') +
-    results.map((r) => `<div style="color:${r.ok ? '#9be7c4' : '#ff8a9a'}">${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? ` <span style="color:#666">${r.ms} мс</span>` : `<br><span style="padding-left:16px">${String(r.err).replace(/</g, '&lt;')}</span>`}</div>`).join('');
+  box.innerHTML = `<h2 style="margin:0 0 10px;color:${failed ? '#ff5a6e' : '#c8f53d'}">Тесты: ${passed} из ${results.length} прошли${failed ? `, ${failed} упали` : ''}</h2>` +
+    (withModels ? '' : '<p style="color:#8e8e96">Нейросети не проверялись. Добавьте к адресу &models</p>') +
+    results.map((r) => `<div style="color:${r.ok ? '#c8f53d' : '#ff8a9a'}">${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? ` <span style="color:#666">${r.ms} мс</span>` : `<br><span style="padding-left:16px">${String(r.err).replace(/</g, '&lt;')}</span>`}</div>`).join('');
   document.body.appendChild(box);
 })();

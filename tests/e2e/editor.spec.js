@@ -1,80 +1,99 @@
-// Сценарии пользователя в редакторе: открыть фото, править, сохранить. Плюс требования к разрешению экспорта.
+// Сценарии пользователя в редакторе (WebKit, iPhone 15 Pro, с эмуляцией лимитов canvas Safari iOS).
 const { test, expect } = require('@playwright/test');
-const { makeJpeg, withOrientation, fixture, watchErrors, openPhoto } = require('./helpers');
+const { makeJpeg, withOrientation, fixture, watchErrors, openPhoto, saveAndGetSize, IOS_LIMITS } = require('./helpers');
 
-const exportedSize = async (page) => {
-  await page.locator('#b-save').click();
-  await expect(page.locator('#m-info')).toContainText('×', { timeout: 120_000 });
-  const m = (await page.locator('#m-info').textContent()).match(/(\d+)×(\d+)/);
-  return [+m[1], +m[2]];
-};
+test.beforeEach(async ({ page }) => { await page.addInitScript(IOS_LIMITS); });
+const go = (page) => page.goto('index.html?nosw');
 
 test('открыть фото, фильтр, настройка, сохранить (скачивание)', async ({ page }) => {
   const errors = watchErrors(page);
   const file = fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200));
-  await page.goto('index.html');
-  await openPhoto(page, file);
+  await go(page); await openPhoto(page, file);
   await page.locator('[data-act="filter"][data-v="film"]').click();
   await page.locator('[data-tab="adjust"]').click();
   await page.locator('[data-act="autoenh"]').click();
-  expect(await exportedSize(page)).toEqual([1600, 1200]);
-  // В WebKit без системного «Поделиться» срабатывает запасной путь — скачивание файла.
+  expect(await saveAndGetSize(page)).toEqual([1600, 1200]);
   const canShare = await page.evaluate(() => !!(navigator.canShare && navigator.canShare({ files: [new File([new Blob(['x'])], 'a.jpg', { type: 'image/jpeg' })] })));
   if (!canShare) {
     const dl = page.waitForEvent('download');
-    await page.locator('#m-share').click();
+    await page.locator('#sv-share').click();
     expect((await dl).suggestedFilename()).toMatch(/^pixa-\d+\.jpg$/);
   }
   expect(errors).toEqual([]);
 });
 
-test('EXIF-ориентация 6 (портрет с iPhone) поворачивает кадр', async ({ page }) => {
+test('EXIF-ориентация 6 (портрет с iPhone) — кадр повёрнут, экспорт тоже', async ({ page }) => {
   const file = fixture('exif6-1600x1200.jpg', () => withOrientation(makeJpeg(1600, 1200), 6));
-  await page.goto('index.html');
-  await openPhoto(page, file);
-  const dims = await page.evaluate(() => [PXApp.S.base.width, PXApp.S.base.height]);
-  expect(dims).toEqual([1200, 1600]);
+  await go(page); await openPhoto(page, file);
+  expect(await page.evaluate(() => [PXApp.E.src.w, PXApp.E.src.h])).toEqual([1200, 1600]);
+  expect(await saveAndGetSize(page)).toEqual([1200, 1600]);
 });
 
 test('все вкладки открываются на тач-устройстве без ошибок', async ({ page }) => {
   const errors = watchErrors(page);
   const file = fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200));
-  await page.goto('index.html');
-  await openPhoto(page, file);
-  for (const t of ['crop', 'filters', 'adjust', 'ai', 'effects', 'text', 'stickers', 'draw', 'frame']) {
+  await go(page); await openPhoto(page, file);
+  for (const t of ['crop', 'filters', 'adjust', 'erase', 'effects', 'text', 'stickers', 'draw', 'frame']) {
     await page.locator(`[data-tab="${t}"]`).tap();
     await expect(page.locator(`[data-tab="${t}"]`)).toHaveClass(/on/);
   }
   expect(errors).toEqual([]);
 });
 
+test('проект сохраняется и полностью восстанавливается после перезапуска', async ({ page }) => {
+  const file = fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200));
+  await go(page); await openPhoto(page, file);
+  await page.locator('[data-act="filter"][data-v="noir"]').click();
+  await page.locator('[data-tab="text"]').tap();
+  await page.locator('[data-act="add-text"]').click();
+  await page.evaluate(() => PXApp.saveProject());
+  await page.reload();
+  await page.locator('.proj').first().waitFor();
+  await page.locator('.proj').first().click();
+  await page.waitForFunction(() => PXApp.E.src && PXApp.E.doc.color.filter.id === 'noir');
+  expect(await page.evaluate(() => PXApp.E.doc.layers.length)).toBe(1);
+  await page.locator('#b-undo').click();
+  expect(await page.evaluate(() => PXApp.E.doc.layers.length)).toBe(0);
+});
+
 test('коллаж из 3 фото открывается в редакторе', async ({ page }) => {
   const files = [1, 2, 3].map((i) => fixture(`c${i}.jpg`, () => makeJpeg(800 + i * 100, 600)));
-  await page.goto('index.html');
+  await go(page);
   const chooser = page.waitForEvent('filechooser');
   await page.locator('#card-collage').click();
   await (await chooser).setFiles(files);
   await page.locator('#collage').waitFor({ state: 'visible' });
   await page.locator('#c-done').click();
-  await page.waitForFunction(() => PXApp.S.base && PXApp.S.base.width === 2600);
+  await page.waitForFunction(() => PXApp.E.src && PXApp.E.src.w === 2600, null, { timeout: 60_000 });
 });
 
-// ===== Требования ТЗ, которые текущая версия НЕ выполняет (MAX_SIDE = 3072). =====
-// test.fail: тест ожидаемо падает сейчас; когда этап 1 сделает экспорт в оригинале, его нужно перевести в обычный test.
-test('экспорт 12 Мп (4032×3024) в оригинальном разрешении [этап 1]', async ({ page }) => {
-  test.fail(true, 'Сейчас рабочее разрешение режется до 3072 px — исправляется на этапе 1');
-  test.setTimeout(180_000);
+// ===== Экспорт в оригинальном разрешении (тайлы, потоковый энкодер), при лимитах iOS =====
+test('экспорт 12 Мп (4032×3024) в оригинальном разрешении', async ({ page }) => {
+  test.setTimeout(240_000);
   const file = fixture('photo-4032x3024.jpg', () => makeJpeg(4032, 3024, 90));
-  await page.goto('index.html');
-  await openPhoto(page, file);
-  expect(await exportedSize(page)).toEqual([4032, 3024]);
+  await go(page); await openPhoto(page, file);
+  await page.locator('[data-act="filter"][data-v="vivid"]').click();
+  expect(await saveAndGetSize(page)).toEqual([4032, 3024]);
+  expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
 });
 
-test('экспорт 48 Мп (8064×6048) в оригинальном разрешении [этап 1]', async ({ page }) => {
-  test.fail(true, 'Сейчас рабочее разрешение режется до 3072 px — тайловый экспорт делается на этапе 1');
+test('экспорт 48 Мп (8064×6048) в оригинальном разрешении', async ({ page }) => {
   test.setTimeout(300_000);
   const file = fixture('photo-8064x6048.jpg', () => makeJpeg(8064, 6048, 90));
-  await page.goto('index.html');
-  await openPhoto(page, file);
-  expect(await exportedSize(page)).toEqual([8064, 6048]);
+  await go(page); await openPhoto(page, file);
+  await page.locator('[data-act="filter"][data-v="film"]').click();
+  await page.locator('[data-tab="effects"]').tap();
+  await page.locator('[data-act="eff"][data-v="glow"]').click();
+  await page.locator('[data-act="draft-ok"]').click();
+  const t0 = Date.now();
+  expect(await saveAndGetSize(page)).toEqual([8064, 6048]);
+  test.info().annotations.push({ type: 'export-48mp', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
+  // результат действительно декодируется и имеет полный размер
+  const dims = await page.evaluate(async () => {
+    const r = PXApp.E.lastExport, head = new Uint8Array(await r.blob.slice(0, 4096).arrayBuffer());
+    return [PXExif.jpegSize(head.buffer), r.blob.size];
+  });
+  expect(dims[0]).toEqual({ w: 8064, h: 6048 });
+  expect(dims[1]).toBeGreaterThan(3_000_000);
+  expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
 });

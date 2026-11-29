@@ -1,0 +1,93 @@
+// Исходник: файл хранится как есть (Blob), для превью строится прокси ≤ 2560 px,
+// полное разрешение декодируется только на время экспорта.
+(function (root) {
+  'use strict';
+  const PROXY_MAX = 2560;
+  let autoOrient = null; // применяет ли браузер EXIF-ориентацию при декодировании
+
+  async function decode(blob) {
+    if (typeof createImageBitmap === 'function') {
+      try { return await createImageBitmap(blob); } catch (e) { /* например HEIC в старых версиях — пробуем <img> */ }
+    }
+    const url = URL.createObjectURL(blob);
+    try { const img = new Image(); img.src = url; await img.decode(); return img; }
+    finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+  }
+  const dims = (im) => [im.naturalWidth || im.width, im.naturalHeight || im.height];
+  const close = (im) => { try { im && im.close && im.close(); } catch (e) {} };
+
+  // Проверка по размерам: JPEG 16×8 с Orientation=6 (поворот 90°). Если браузер поворачивает сам,
+  // декодированный кадр будет 8×16. (Проверка по цвету пикселя ненадёжна: JPEG смешивает цвета.)
+  async function probeAutoOrient() {
+    if (autoOrient !== null) return autoOrient;
+    try {
+      const c = document.createElement('canvas'); c.width = 16; c.height = 8;
+      c.getContext('2d').fillRect(0, 0, 16, 8);
+      const jpg = new Uint8Array(await (await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.9))).arrayBuffer());
+      const tiff = [0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0];
+      const app1 = [0xff, 0xe1, 0, tiff.length + 8, 0x45, 0x78, 0x69, 0x66, 0, 0, ...tiff];
+      const withExif = new Uint8Array(jpg.length + app1.length); withExif.set(jpg.subarray(0, 2)); withExif.set(app1, 2); withExif.set(jpg.subarray(2), 2 + app1.length);
+      const im = await decode(new Blob([withExif], { type: 'image/jpeg' }));
+      const [w, h] = dims(im); close(im);
+      autoOrient = w === 8 && h === 16;
+    } catch (e) { autoOrient = true; } // современные браузеры поворачивают сами
+    return autoOrient;
+  }
+
+  class Source {
+    // Загружает файл/Blob. Возвращает готовый исходник с прокси.
+    static async load(blob, opts = {}) {
+      const s = new Source();
+      s.blob = blob; s.type = blob.type || 'image/jpeg';
+      const head = await blob.slice(0, 256 * 1024).arrayBuffer();
+      const ex = root.PXExif.parse(head);
+      s.exif = ex.tags; s.fileOrientation = ex.orientation;
+      let auto = await probeAutoOrient();
+      const im = await decode(blob);
+      const [rw, rh] = dims(im);
+      // Страховка по конкретному файлу: при повороте на 90° видно по размерам, повернул ли браузер.
+      if (ex.size && ex.orientation >= 5 && ex.size.w !== ex.size.h) auto = rw === ex.size.h && rh === ex.size.w ? true : rw === ex.size.w && rh === ex.size.h ? false : auto;
+      // Если браузер уже повернул картинку — ориентация 1; иначе поворачиваем сами матрицей.
+      s.orientation = auto ? 1 : ex.orientation;
+      s.rawW = rw; s.rawH = rh;
+      const swap = s.orientation >= 5;
+      s.w = swap ? rh : rw; s.h = swap ? rw : rh;
+      s.m = root.PXExif.orientMatrix(s.orientation, rw, rh);
+      // Safari может уменьшить очень большую картинку при декодировании — проверяем по SOF.
+      if (ex.size) { const ow = ex.orientation >= 5 ? ex.size.h : ex.size.w; s.declaredW = ow; s.downscaled = Math.abs(ow - s.w) > 2; }
+      const maxTex = opts.maxTex || 4096;
+      const pmax = Math.min(PROXY_MAX, maxTex);
+      s.ps = Math.min(1, pmax / Math.max(s.w, s.h));
+      s.proxy = document.createElement('canvas');
+      s.proxy.width = Math.max(1, Math.round(s.w * s.ps)); s.proxy.height = Math.max(1, Math.round(s.h * s.ps));
+      const px = s.proxy.getContext('2d');
+      px.imageSmoothingEnabled = true; px.imageSmoothingQuality = 'high';
+      px.setTransform(...root.PXGeom.M.mul(root.PXGeom.M.S(s.proxy.width / s.w, s.proxy.height / s.h), s.m));
+      px.drawImage(im, 0, 0);
+      close(im);
+      return s;
+    }
+    // Полное разрешение для экспорта. Обязательно вызвать .release() у результата.
+    async full() {
+      const im = await decode(this.blob);
+      return { img: im, m: this.m, release: () => close(im) };
+    }
+    // Рисует исходник в ctx через матрицу M (px ориентированного исходника → px холста).
+    // Если масштаб ≤ прокси — рисуем прокси, иначе нужен full.
+    draw(ctx, Mx, full) {
+      const G = root.PXGeom.M;
+      const sc = G.scale(Mx);
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+      if (!full || sc <= this.ps * 1.001) {
+        ctx.setTransform(...G.mul(Mx, G.S(this.w / this.proxy.width, this.h / this.proxy.height)));
+        ctx.drawImage(this.proxy, 0, 0);
+      } else {
+        ctx.setTransform(...G.mul(Mx, full.m));
+        ctx.drawImage(full.img, 0, 0);
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    }
+  }
+  root.PXSource = Source;
+  root.PXSource.probeAutoOrient = probeAutoOrient;
+})(typeof self !== 'undefined' ? self : globalThis);

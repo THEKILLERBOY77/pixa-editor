@@ -46,22 +46,25 @@
     const id = mx.createImageData(best.w, best.h);
     for (let i = 0; i < best.a.length; i++) { id.data[i * 4 + 3] = U.smooth(0.3, 0.7, best.a[i]) * 255; }
     mx.putImageData(id, 0, 0);
-    const full = U.canvas(canvas.width, canvas.height), fx = full.getContext('2d', { willReadFrequently: true });
+    // Маска (альфа-канал) в разрешении входного холста — для Pixa это прокси исходника.
+    const full = U.canvas(canvas.width, canvas.height), fx = full.getContext('2d');
     fx.imageSmoothingQuality = 'high';
     fx.drawImage(mc, 0, 0, full.width, full.height);
-    const d = fx.getImageData(0, 0, full.width, full.height).data;
-    let m = new Uint8ClampedArray(full.width * full.height);
-    for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3];
-    return m;
+    return full;
   }
+  // Альфа-канал холста маски → массив 0..255
+  function maskArray(c) { const d = U.ctx(c).getImageData(0, 0, c.width, c.height).data, m = new Uint8ClampedArray(c.width * c.height); for (let i = 0; i < m.length; i++) m[i] = d[i * 4 + 3]; return m; }
+  const bgBlurRadius = (unit) => Math.max(4, Math.round(unit / 70));
 
-  // mode: 'transparent' | 'color' | 'blur' ; fill: строка цвета или [c1,c2] для градиента
-  function applyBackground(canvas, mask, mode, fill) {
+  // mode: 'transparent' | 'color' | 'blur' ; fill: строка цвета или [c1,c2] для градиента.
+  // o: {unit — длинная сторона кадра (px), ox, oy, fw, fh — положение участка в кадре} — для тайлов.
+  function applyBackground(canvas, mask, mode, fill, o) {
     const w = canvas.width, h = canvas.height;
+    o = Object.assign({ unit: Math.max(w, h), ox: 0, oy: 0, fw: w, fh: h }, o || {});
     const ctx = U.ctx(U.clone(canvas));
     const id = ctx.getImageData(0, 0, w, h), d = id.data;
     if (mode === 'blur') {
-      const bl = U.blur(d, w, h, Math.max(4, Math.round(Math.max(w, h) / 70)), 4, 3, 3);
+      const bl = U.blur(d, w, h, bgBlurRadius(o.unit), 4, 3, 3);
       for (let i = 0; i < mask.length; i++) {
         const a = mask[i] / 255, o = i * 4;
         d[o] = d[o] * a + bl[o] * (1 - a); d[o + 1] = d[o + 1] * a + bl[o + 1] * (1 - a); d[o + 2] = d[o + 2] * a + bl[o + 2] * (1 - a);
@@ -73,7 +76,7 @@
     ctx.putImageData(id, 0, 0);
     if (mode === 'transparent') return { canvas: ctx.canvas, alpha: true };
     const out = U.canvas(w, h), ox = out.getContext('2d');
-    if (Array.isArray(fill)) { const g = ox.createLinearGradient(0, 0, w * 0.4, h); g.addColorStop(0, fill[0]); g.addColorStop(1, fill[1]); ox.fillStyle = g; }
+    if (Array.isArray(fill)) { const g = ox.createLinearGradient(-o.ox, -o.oy, o.fw * 0.4 - o.ox, o.fh - o.oy); g.addColorStop(0, fill[0]); g.addColorStop(1, fill[1]); ox.fillStyle = g; }
     else ox.fillStyle = fill;
     ox.fillRect(0, 0, w, h);
     ox.drawImage(ctx.canvas, 0, 0);
@@ -171,25 +174,6 @@
     return out;
   }
 
-  // Апскейл ×2 (до 3072 px) + деликатное повышение чёткости
-  function upscale(canvas) {
-    const w = canvas.width, h = canvas.height;
-    const f = Math.min(2, 3072 / Math.max(w, h));
-    if (f < 1.05) return null;
-    let cur = canvas;
-    const steps = f > 1.45 ? 2 : 1, per = Math.pow(f, 1 / steps);
-    for (let s = 0; s < steps; s++) {
-      const n = U.canvas(cur.width * per, cur.height * per), x = n.getContext('2d');
-      x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
-      x.drawImage(cur, 0, 0, n.width, n.height); cur = n;
-    }
-    const ctx = U.ctx(cur), id = ctx.getImageData(0, 0, cur.width, cur.height), d = id.data;
-    const bl = U.boxBlur(d, cur.width, cur.height, 1, 4, 3);
-    for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) d[i + k] = d[i + k] + (d[i + k] - bl[i + k]) * 0.9;
-    ctx.putImageData(id, 0, 0);
-    return cur;
-  }
-
   // Авто-улучшение: подбирает параметры настроек по гистограмме
   function autoEnhance(canvas) {
     const s = U.fit(canvas, 256), d = U.ctx(s).getImageData(0, 0, s.width, s.height).data;
@@ -208,5 +192,5 @@
     };
   }
 
-  PX.ai = { personMask, applyBackground, inpaint, upscale, autoEnhance };
+  PX.ai = { personMask, maskArray, bgBlurRadius, applyBackground, inpaint, autoEnhance };
 })();

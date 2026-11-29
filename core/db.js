@@ -1,0 +1,54 @@
+// IndexedDB: проекты (исходник + документ + история + анализ), настройки.
+(function (root) {
+  'use strict';
+  const NAME = 'pixa', VER = 1;
+  let dbp = null;
+  function open() {
+    if (dbp) return dbp;
+    dbp = new Promise((res, rej) => {
+      const r = indexedDB.open(NAME, VER);
+      r.onupgradeneeded = () => {
+        const db = r.result;
+        if (!db.objectStoreNames.contains('projects')) db.createObjectStore('projects', { keyPath: 'id' }).createIndex('modified', 'modified');
+        if (!db.objectStoreNames.contains('prefs')) db.createObjectStore('prefs');
+      };
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    return dbp;
+  }
+  const tx = async (store, mode, fn) => {
+    const db = await open();
+    return new Promise((res, rej) => {
+      const t = db.transaction(store, mode), s = t.objectStore(store);
+      let out; const r = fn(s); if (r) r.onsuccess = () => { out = r.result; };
+      t.oncomplete = () => res(out); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+    });
+  };
+  // Blob в IndexedDB поддерживается не везде (например, WebKit для Windows) — храним байты.
+  const BLOB_FIELDS = ['source', 'thumb', 'mask'];
+  async function pack(p) {
+    const o = Object.assign({}, p);
+    for (const k of BLOB_FIELDS) if (o[k] instanceof Blob) o[k] = { __blob: await o[k].arrayBuffer(), type: o[k].type };
+    return o;
+  }
+  function unpack(p) {
+    if (!p) return p;
+    for (const k of BLOB_FIELDS) if (p[k] && p[k].__blob) p[k] = new Blob([p[k].__blob], { type: p[k].type });
+    return p;
+  }
+  const DB = {
+    putProject: async (p) => { const o = await pack(p); return tx('projects', 'readwrite', (s) => s.put(o)); },
+    getProject: async (id) => unpack(await tx('projects', 'readonly', (s) => s.get(id))),
+    deleteProject: (id) => tx('projects', 'readwrite', (s) => s.delete(id)),
+    // Список без тяжёлых полей, свежие сверху
+    async listProjects() {
+      const all = await tx('projects', 'readonly', (s) => s.getAll());
+      return (all || []).map((p) => unpack({ id: p.id, name: p.name, created: p.created, modified: p.modified, thumb: p.thumb, w: p.w, h: p.h })).sort((a, b) => b.modified - a.modified);
+    },
+    getPref: (k) => tx('prefs', 'readonly', (s) => s.get(k)),
+    setPref: (k, v) => tx('prefs', 'readwrite', (s) => s.put(v, k)),
+    async persist() { try { if (navigator.storage && navigator.storage.persist) return await navigator.storage.persist(); } catch (e) {} return false; },
+  };
+  root.PXDB = DB;
+})(typeof self !== 'undefined' ? self : globalThis);
