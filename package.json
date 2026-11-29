@@ -1,0 +1,14 @@
+{
+  "name": "pixa-editor-tests",
+  "private": true,
+  "description": "Только для автотестов. Само приложение работает без сборки и без npm.",
+  "scripts": {
+    "test": "playwright test",
+    "test:models": "node tests/run-models.js",
+    "serve": "node tests/serve.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "jpeg-js": "^0.4.4"
+  }
+}
