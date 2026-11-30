@@ -16,5 +16,5 @@ test('встроенные тесты ?test проходят в WebKit', async (
   test.info().annotations.push({ type: 'builtin', description: `${r.passed}/${r.results.length}` });
   console.log(`Встроенные тесты: ${r.passed}/${r.results.length}`);
   expect(fails, fails.join('\n')).toEqual([]);
-  expect(r.passed).toBeGreaterThanOrEqual(models ? 40 : 35);
+  expect(r.passed).toBeGreaterThanOrEqual(models ? 89 : 85);
 });

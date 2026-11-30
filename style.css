@@ -87,7 +87,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;heigh
 .note{color:var(--tx2);font-size:12px;margin:6px 0}
 .pendbar{display:flex;gap:10px;padding:8px 14px 6px;position:sticky;bottom:-4px;background:var(--bg2);z-index:2}
 .pendbar button{flex:1;height:42px;border-radius:12px;background:var(--bg3)}
-.pendbar button.pri{flex:2;height:42px;border-radius:12px}
+.pendbar button.pri{flex:2;height:42px;border-radius:12px;background:var(--ac);color:var(--ac-tx);font-weight:700}
 .thumb{flex:none;width:66px;text-align:center;font-size:11px;color:var(--tx2)}
 .thumb canvas{width:66px;height:66px;border-radius:10px;display:block;border:2px solid transparent;background:#222}
 .thumb.on canvas{border-color:var(--ac)}
@@ -139,3 +139,9 @@ select{background:var(--bg3);color:var(--tx);border:1px solid var(--line);border
 .lay{flex:none;width:52px;height:52px;border-radius:8px;background:var(--bg3);border:2px solid transparent;padding:3px}
 .lay.on{border-color:var(--ac)}
 .lay canvas{width:100%;height:100%;display:block}
+
+.tool.on{outline:2px solid var(--ac);color:var(--ac)}
+.tool.sel{background:var(--bg4)}
+#crop.fine{background-image:linear-gradient(#ffffff30 1px,transparent 1px),linear-gradient(90deg,#ffffff30 1px,transparent 1px);background-size:12.5% 12.5%}
+#curve{width:100%;max-width:420px;aspect-ratio:600/360;display:block;margin:6px auto;border-radius:10px;touch-action:none}
+input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)}

@@ -1,17 +1,31 @@
 // Pixa — интерфейс редактора на недеструктивном ядре (core/*).
 (() => {
-  const U = PX.U, G = PXGeom, M = G.M, D = PXDoc, R = PXRender;
+  const U = PX.U, G = PXGeom, M = G.M, P3 = G.P3, D = PXDoc, R = PXRender;
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
   /* ================= справочники ================= */
-  const ADJ = [['exposure', 'Экспозиция', -100, 100], ['brightness', 'Яркость', -100, 100], ['contrast', 'Контраст', -100, 100], ['saturation', 'Насыщенность', -100, 100],
-    ['vibrance', 'Живость', -100, 100], ['warmth', 'Температура', -100, 100], ['tint', 'Оттенок', -100, 100], ['highlights', 'Света', -100, 100], ['shadows', 'Тени', -100, 100],
-    ['fade', 'Выцветание', 0, 100], ['sharpen', 'Резкость', 0, 100], ['vignette', 'Виньетка', -100, 100], ['grain', 'Зерно', 0, 100]];
+  // Настройка: группы как в Hypic. [ключ, название, мин, макс]; ключи amb/ray — объекты color.amb/color.ray
+  const ADJ_GROUPS = [
+    ['basic', 'Базовые', [['exposure', 'Экспозиция', -100, 100], ['brightness', 'Яркость', -100, 100], ['contrast', 'Контраст', -100, 100], ['highlights', 'Света', -100, 100],
+      ['shadows', 'Тени', -100, 100], ['whites', 'Белые', -100, 100], ['blacks', 'Чёрные', -100, 100], ['brilliance', 'Блеск', -100, 100], ['warmth', 'Температура', -100, 100],
+      ['tint', 'Оттенок', -100, 100], ['saturation', 'Насыщенность', -100, 100], ['vibrance', 'Живость', -100, 100], ['fade', 'Выцветание', 0, 100], ['dehaze', 'Дымка', -100, 100]]],
+    ['visual', 'Визуал', null],
+    ['texture', 'Текстура', [['sharpen', 'Резкость', 0, 100], ['structure', 'Структура', -100, 100], ['blur', 'Размытие', 0, 100], ['refine', 'Детализация', -100, 100],
+      ['denoise', 'Шумоподавление', 0, 100], ['grain', 'Зерно', 0, 100]]],
+    ['vibe', 'Атмосфера', [['canvasTex', 'Текстура холста', 0, 100], ['fresh', 'Свежесть', -100, 100], ['fadedFilm', 'Выцветшая плёнка', 0, 100], ['amb', 'Рассеянный свет', 0, 100],
+      ['ray', 'Эффект Тиндаля', 0, 100], ['halation', 'Блики', 0, 100], ['leaks', 'Засветки', 0, 100]]],
+    ['color', 'Цвет', null],
+    ['optics', 'Оптика', [['vignette', 'Виньетка', -100, 100], ['ca', 'Аберрация', -100, 100], ['distortion', 'Дисторсия', -100, 100]]],
+  ];
+  const HSL_SW = [['red', '#ff3b30'], ['orange', '#ff9500'], ['yellow', '#ffcc00'], ['green', '#34c759'], ['aqua', '#30d5c8'], ['blue', '#0a84ff'], ['purple', '#8e5cf7'], ['magenta', '#ff2d92']];
+  const LIGHT_COLORS = ['#fff2d6', '#ffd08a', '#ff9f6e', '#ffc2e0', '#c9e4ff', '#d6ffe8'];
   const TABS = [['crop', '✂️', 'Обрезка'], ['filters', '🎨', 'Фильтры'], ['adjust', '🎚', 'Настройка'], ['retouch', '💄', 'Ретушь'], ['erase', '🧽', 'Удаление'], ['bg', '🌄', 'Фон'],
     ['effects', '🪄', 'Эффекты'], ['text', '🔤', 'Текст'], ['stickers', '😀', 'Стикеры'], ['draw', '✏️', 'Рисунок'], ['frame', '🖼', 'Рамки']];
-  const RATIOS = [['Свободно', 0], ['Оригинал', -1], ['1:1', 1], ['4:5', 0.8], ['3:4', 0.75], ['9:16', 9 / 16], ['16:9', 16 / 9], ['3:2', 1.5], ['2:3', 2 / 3]];
+  const RATIOS = [['Свободно', 0], ['Оригинал', -1], ['1:1', 1], ['4:5', 0.8], ['5:4', 1.25], ['3:4', 0.75], ['4:3', 4 / 3], ['2:3', 2 / 3], ['3:2', 1.5], ['9:16', 9 / 16], ['16:9', 16 / 9], ['21:9', 21 / 9],
+    ['Сторис', 9 / 16], ['Пост', 0.8], ['Обложка', 16 / 9]];
+  const CANVAS_RATIOS = [['1:1', 1], ['4:5', 0.8], ['3:4', 0.75], ['9:16', 9 / 16], ['16:9', 16 / 9], ['4:3', 4 / 3]];
   const COLORS = ['#ffffff', '#000000', '#ff3b5c', '#ffd60a', '#30d158', '#0a84ff', '#bf5af2', '#ff9f0a', '#c8f53d', '#ff6ec7'];
   const EMOJI = '😀 😂 🥹 😍 🥰 😎 🤩 😭 😡 🥳 😴 🤔 🙈 👍 👏 🙌 🙏 💪 ✌️ 👀 💋 ❤️ 🧡 💛 💚 💙 💜 🖤 💔 💖 ✨ ⭐ 🌟 💫 🔥 💥 💯 ✅ 🎉 🎊 🎈 🎁 🎂 🍕 🍩 🍦 ☕ 🌸 🌹 🌻 🌈 ☀️ 🌙 ⚡ ❄️ 🌊 🍀 🐶 🐱 🦊 🦄 🦋 🐾 ✈️ 🎵 🎧 📸 👑 💎 🎀 🚀 👻'.split(' ');
   const LIPS = [['Нюд', '#c98a7a'], ['Роза', '#e0607e'], ['Красная', '#c8102e'], ['Коралл', '#ff6f61'], ['Вишня', '#8b1a3a'], ['Фиолет', '#9b3d7a']];
@@ -20,18 +34,18 @@
   const BLENDS = [['source-over', 'Обычный'], ['multiply', 'Умножение'], ['screen', 'Экран'], ['overlay', 'Перекрытие'], ['soft-light', 'Мягкий свет'], ['hard-light', 'Жёсткий свет'],
     ['color-dodge', 'Осветление основы'], ['color-burn', 'Затемнение основы'], ['lighten', 'Замена светлым'], ['darken', 'Замена тёмным'], ['difference', 'Разница'], ['exclusion', 'Исключение'],
     ['hue', 'Цветовой тон'], ['saturation', 'Насыщенность'], ['color', 'Цветность'], ['luminosity', 'Яркость']];
-  const FRAMES = [['none', 'Нет'], ['white', 'Белая'], ['black', 'Чёрная'], ['polaroid', 'Полароид'], ['round', 'Скругление'], ['color', 'Цвет']];
+  const FRAMES = [['none', 'Нет'], ['canvas', 'Холст'], ['white', 'Белая'], ['black', 'Чёрная'], ['color', 'Цвет'], ['polaroid', 'Полароид'], ['round', 'Скругление']];
 
   /* ================= состояние ================= */
   const E = {
     proj: null, src: null, srcBlob: null, an: { faces: undefined, personMask: null, maskBlob: null },
     doc: null, hist: null, draft: null, tab: 'filters', sel: null, P: null,
-    adjKey: 'exposure', lip: 0, brush: { mode: 'pen', color: '#ff3b5c', size: 0.012 }, eraseSize: 0.04, erase: [], drawLayer: null,
+    adjGroup: 'basic', adjKey: 'exposure', visTool: 'points', colTool: 'hsl', hslSel: 0, gradeZone: 'sh', curveCh: 'rgb', ptSel: -1, adjMode: null, quickSel: 'auto', lip: 0, brush: { mode: 'pen', color: '#ff3b5c', size: 0.012 }, eraseSize: 0.04, erase: [], drawLayer: null,
     effDraft: null, view: { z: 1, x: 0, y: 0 }, cmp: false, split: null,
     prefs: { quality: 'original', format: 'auto', jpegQ: 100 },
   };
   const pipe = new R.Pipeline();
-  pipe.gl = new PX.GL.Renderer(document.getElementById('gl'));
+  pipe.gl = new PX.GL.Engine(document.getElementById('gl'));
   pipe.gl.onRestore = () => { pipe.cache.clear(); render(); };
   const view = $('#view'), vctx = view.getContext('2d'), uic = $('#ui'), uctx = uic.getContext('2d'), orig = $('#orig');
   const wrap = $('#wrap'), stage = $('#stage'), panel = $('#panel'), cropEl = $('#crop');
@@ -100,10 +114,10 @@
     if (!E.P || E.cmp) return;
     const k = view.width / Math.max(1, view.getBoundingClientRect().width); // px холста на px экрана
     if (E.tab === 'erase' && E.erase.length) {
-      uctx.save(); uctx.setTransform(...E.P.base); uctx.strokeStyle = uctx.fillStyle = 'rgba(255,60,90,.55)'; uctx.lineCap = uctx.lineJoin = 'round';
-      const long = Math.max(E.src.w, E.src.h);
+      uctx.save(); uctx.strokeStyle = uctx.fillStyle = 'rgba(255,60,90,.55)'; uctx.lineCap = uctx.lineJoin = 'round';
+      const long = Math.max(E.src.w, E.src.h), j = P3.jac(E.P.base, E.src.w / 2, E.src.h / 2), ks = Math.sqrt(Math.abs(j[0] * j[3] - j[1] * j[2]));
       for (const s of E.erase) {
-        const pts = s.pts.map(([u, v]) => [u * E.src.w, v * E.src.h]); uctx.lineWidth = s.w * long;
+        const pts = s.pts.map(([u, v]) => P3.apply(E.P.base, u * E.src.w, v * E.src.h)); uctx.lineWidth = s.w * long * ks;
         uctx.beginPath(); uctx.moveTo(pts[0][0], pts[0][1]);
         if (pts.length === 1) { uctx.arc(pts[0][0], pts[0][1], uctx.lineWidth / 2, 0, 7); uctx.fill(); } else { for (const p of pts) uctx.lineTo(p[0], p[1]); uctx.stroke(); }
       }
@@ -118,6 +132,7 @@
       uctx.strokeRect(-w / 2 - pad, -h / 2 - pad, w + 2 * pad, h + 2 * pad);
       uctx.restore();
     }
+    drawAdjustUI(k);
   }
   function fitStage() {
     const cw = view.width, ch = view.height; if (!cw) return;
@@ -130,11 +145,13 @@
 
   // координаты
   const toCanvas = (cx, cy) => { const r = view.getBoundingClientRect(); return [((cx - r.left) * view.width) / r.width, ((cy - r.top) * view.height) / r.height]; };
-  const canvasToSrc = (x, y) => M.apply(M.inv(E.P.base), x, y);
+  const canvasToSrc = (x, y) => P3.apply(P3.inv(E.P.base), x, y);
+  // px холста → доли кадра G (для источников света)
+  const canvasToG = (x, y) => [(x - E.P.F.I.x) / E.P.F.I.w, (y - E.P.F.I.y) / E.P.F.I.h];
   const srcNorm = (x, y) => [x / E.src.w, y / E.src.h];
   // Доля длинной стороны кадра → доля длинной стороны исходника (толщины кистей, размер текста)
   function frameRelToSrc(rel) { const info = E.P.S.info; return (rel * Math.max(info.gw, info.gh)) / info.sc / Math.max(E.src.w, E.src.h); }
-  function centerSrcNorm() { const info = E.P.S.info; const [x, y] = M.apply(info.Ainv, info.gw / 2, info.gh / 2); return srcNorm(x, y); }
+  function centerSrcNorm() { const info = E.P.S.info; const [x, y] = P3.apply(info.Finv, info.gw / 2, info.gh / 2); return srcNorm(x, y); }
 
   /* ================= вкладки и панели ================= */
   const sl = (label, key, min, max, val, extra = '') => `<label class="sl"><span>${label}</span><input type="range" data-in="${key}" min="${min}" max="${max}" value="${Math.round(val)}" ${extra}><b>${Math.round(val)}</b></label>`;
@@ -143,14 +160,26 @@
   const opOf = (d, type) => d.ops.find((o) => o.type === type);
 
   function renderTabs() { $('#tabs').innerHTML = TABS.map(([id, ic, nm]) => `<button data-tab="${id}" class="${E.tab === id ? 'on' : ''}"><i>${ic}</i>${nm}</button>`).join(''); }
-  function renderPanel() { const fn = PANELS[E.tab]; panel.innerHTML = fn ? fn() : ''; if (E.tab === 'filters') drawThumbs(); renderTabs(); }
+  function renderPanel() { const fn = PANELS[E.tab]; panel.innerHTML = fn ? fn() : ''; if (E.tab === 'filters') drawThumbs(); if ($('#curve')) initCurve(); renderTabs(); }
+  function refreshDots() { if (E.tab === 'adjust') { const sc = panel.scrollTop; renderPanel(); panel.scrollTop = sc; } }
 
   const PANELS = {
+    quick() {
+      const q = cur().color.quick || {}, rop = opOf(cur(), 'retouch'), qr = rop && rop.quick ? rop.k || 0.7 : 0;
+      const tools = [['auto', '✨', 'Авто'], ['haze', '🌫', 'Убрать дымку'], ['bright', '☀️', 'Осветлить'], ['vivid', '🌈', 'Живость'], ['face', '💆', 'Авто-ретушь']];
+      const val = (k) => (k === 'face' ? qr : q[k] || 0);
+      const selV = val(E.quickSel);
+      return `<div class="pp"><p class="note">Быстрая правка: включите нужное, силу настройте ползунком.</p></div>
+      <div class="scroll">${tools.map(([k, ic, n]) => `<button class="tool ${val(k) ? 'on' : ''} ${E.quickSel === k ? 'sel' : ''}" data-act="quick" data-v="${k}"><i>${ic}</i><small>${n}</small></button>`).join('')}</div>
+      <div class="pp">${selV ? sl('Сила', 'q:' + E.quickSel, 0, 100, selV * 100) : '<p class="note">Коснитесь инструмента, чтобы включить.</p>'}
+      <button class="pri wide" data-act="quick-done">Редактировать дальше</button></div>`;
+    },
     crop() {
-      const sel = E.cratioSel == null ? 0 : E.cratioSel;
-      return `<div class="scroll">${RATIOS.map(([n, v]) => `<button class="chip ${sel === v ? 'on' : ''}" data-act="ratio" data-v="${v}">${n}</button>`).join('')}</div>
+      const sel = E.cratioSel == null ? 0 : E.cratioSel, g = cur().geo;
+      return `<div class="scroll">${RATIOS.map(([n], i) => `<button class="chip ${sel === i ? 'on' : ''}" data-act="ratio" data-v="${i}">${n}</button>`).join('')}</div>
       <div class="scroll"><button class="chip" data-act="rot-l">⟲ Влево</button><button class="chip" data-act="rot-r">⟳ Вправо</button><button class="chip" data-act="flip-h">⇋ Зеркало</button><button class="chip" data-act="flip-v">⇅ Зеркало</button><button class="chip" data-act="geo-reset">Сбросить</button></div>
-      <div class="pp">${sl('Выпрямить', 'straight', -45, 45, cur().geo.straighten)}</div>`;
+      <div class="pp">${sl('Выпрямить', 'straight', -45, 45, g.straighten)}${sl('Перспектива ↕', 'persV', -100, 100, (g.persV || 0) * 100)}${sl('Перспектива ↔', 'persH', -100, 100, (g.persH || 0) * 100)}
+      <p class="note">Холст (расширить кадр до пропорции без обрезки) — во вкладке «Рамки».</p></div>`;
     },
     filters() {
       const f = cur().color.filter;
@@ -158,10 +187,51 @@
       <div class="pp">${f.id !== 'none' ? sl('Сила', 'fk', 0, 100, f.k * 100) : '<p class="note">Выберите фильтр</p>'}</div>`;
     },
     adjust() {
-      const a = ADJ.find((x) => x[0] === E.adjKey), adj = cur().color.adj;
-      return `<div class="scroll">${ADJ.map(([k, n]) => `<button class="chip ${E.adjKey === k ? 'on' : ''} ${adj[k] ? 'dot' : ''}" data-act="adjkey" data-v="${k}">${n}</button>`).join('')}</div>
-      <div class="pp">${sl(a[1], 'adj', a[2], a[3], (adj[a[0]] || 0) * 100)}
-      <div class="row"><button class="chip" data-act="autoenh">✨ Авто</button><button class="chip" data-act="adjreset">Сбросить всё</button></div></div>`;
+      const d = cur(), c = d.color, grp = ADJ_GROUPS.find((x) => x[0] === E.adjGroup);
+      const groups = `<div class="scroll">${ADJ_GROUPS.map(([k, n]) => `<button class="chip ${E.adjGroup === k ? 'on' : ''}" data-act="adjgrp" data-v="${k}">${n}</button>`).join('')}</div>`;
+      if (grp[2]) {
+        const keys = grp[2], a = keys.find((x) => x[0] === E.adjKey) || keys[0];
+        let extra = '';
+        if (a[0] === 'grain') extra = sl('Размер зерна', 'a:grainSize', 0, 100, (c.adj.grainSize || 0) * 100) + `<div class="row"><button class="chip ${c.adj.grainColor ? 'on' : ''}" data-act="graincol">Цветное зерно</button></div>`;
+        if (a[0] === 'canvasTex') extra = sl('Масштаб', 'a:canvasScale', 0, 100, (c.adj.canvasScale || 0) * 100);
+        if (a[0] === 'leaks') extra = sl('Оттенок', 'a:leakHue', 0, 100, (c.adj.leakHue || 0) * 100);
+        if (a[0] === 'vignette') extra = sl('Размер', 'a:vigSize', 0, 100, (c.adj.vigSize == null ? 0.5 : c.adj.vigSize) * 100) + sl('Мягкость', 'a:vigSoft', 0, 100, (c.adj.vigSoft == null ? 0.5 : c.adj.vigSoft) * 100);
+        if (a[0] === 'amb') extra = sl('Размер', 'x:amb.size', 0, 100, ((c.amb && c.amb.size) == null ? 0.5 : c.amb.size) * 100) + swatches(LIGHT_COLORS, (c.amb && c.amb.color) || LIGHT_COLORS[1], 'ambcol') + '<p class="note">Коснитесь фото, чтобы поставить источник света.</p>';
+        if (a[0] === 'ray') extra = sl('Длина', 'x:ray.len', 0, 100, ((c.ray && c.ray.len) == null ? 0.5 : c.ray.len) * 100) + swatches(LIGHT_COLORS, (c.ray && c.ray.color) || LIGHT_COLORS[0], 'raycol') + '<p class="note">Коснитесь фото, чтобы указать, откуда идут лучи.</p>';
+        const main = sl(a[1], 'a:' + a[0], a[2], a[3], adjVal(c, a[0]) * 100);
+        return groups + `<div class="scroll">${keys.map(([k, n]) => `<button class="chip ${a[0] === k ? 'on' : ''} ${adjVal(c, k) ? 'dot' : ''}" data-act="adjkey" data-v="${k}">${n}</button>`).join('')}</div>
+        <div class="pp">${main}${extra}${E.adjGroup === 'basic' ? '<div class="row"><button class="chip" data-act="autoenh">✨ Авто</button><button class="chip" data-act="adjreset">Сбросить всё</button></div>' : ''}</div>`;
+      }
+      if (E.adjGroup === 'visual') {
+        const tools = [['points', 'Выборочная'], ['smart', 'Умная'], ['shine', 'Сияние'], ['face', 'Улучшить лицо']];
+        let body = '';
+        if (E.visTool === 'points') {
+          const pts = c.points || [], p = pts[E.ptSel];
+          body = `<p class="note">Коснитесь фото, чтобы добавить точку (до 8). Тяните точку, чтобы сдвинуть. Точек: ${pts.length}.</p>` + (p ? sl('Радиус', 'pt:r', 3, 60, p.r * 100) + sl('Яркость', 'pt:b', -100, 100, (p.b || 0) * 100) + sl('Контраст', 'pt:c', -100, 100, (p.c || 0) * 100) +
+            sl('Насыщенность', 'pt:s', -100, 100, (p.s || 0) * 100) + sl('Тепло', 'pt:w', -100, 100, (p.w || 0) * 100) + sl('Структура', 'pt:st', -100, 100, (p.st || 0) * 100) + '<button class="chip" data-act="pt-del">🗑 Удалить точку</button>' : '');
+        } else if (E.visTool === 'smart') {
+          const sm = c.smart || {};
+          body = `<div class="row">${[['levels', 'Уровни'], ['wb', 'Баланс белого'], ['local', 'Локальный контраст']].map(([k, n]) => `<button class="chip ${sm.mode === k ? 'on' : ''}" data-act="smart" data-v="${k}">${n}</button>`).join('')}${sm.mode ? '<button class="chip" data-act="smart-off">Выкл</button>' : ''}</div>` + (sm.mode ? sl('Сила', 'x:smart.k', 0, 100, (sm.k == null ? 1 : sm.k) * 100) : '');
+        } else if (E.visTool === 'shine') {
+          const sh = c.shine || {};
+          body = sl('Сила', 'x:shine.k', 0, 100, (sh.k || 0) * 100) + sl('Порог', 'x:shine.thr', 0, 100, (sh.thr == null ? 0.5 : sh.thr) * 100) + sl('Радиус', 'x:shine.rad', 0, 100, (sh.rad == null ? 0.4 : sh.rad) * 100) + sl('Холодное ↔ тёплое', 'x:shine.warm', -100, 100, (sh.warm || 0) * 100);
+        } else body = `<p class="note">Лёгкое сглаживание кожи, осветление глаз и чёткость по маске лица.</p><button class="chip on" data-act="face-enh">Улучшить лицо</button>`;
+        return groups + `<div class="scroll">${tools.map(([k, n]) => `<button class="chip ${E.visTool === k ? 'on' : ''}" data-act="vistool" data-v="${k}">${n}</button>`).join('')}</div><div class="pp">${body}</div>`;
+      }
+      // Цвет
+      const tools = [['hsl', 'HSL'], ['curves', 'Кривые'], ['grade', 'Цветокоррекция'], ['wb', 'Баланс белого']];
+      let body = '';
+      if (E.colTool === 'hsl') {
+        const key = HSL_SW[E.hslSel][0], v = (c.hsl && c.hsl[key]) || [0, 0, 0];
+        body = `<div class="scroll" style="padding:0 0 6px">${HSL_SW.map(([k, col], i) => `<button class="sw ${E.hslSel === i ? 'on' : ''}" style="background:${col}" data-act="hslsel" data-v="${i}"></button>`).join('')}</div>` + sl('Тон', 'hsl:0', -100, 100, v[0] * 100) + sl('Насыщенность', 'hsl:1', -100, 100, v[1] * 100) + sl('Яркость', 'hsl:2', -100, 100, v[2] * 100);
+      } else if (E.colTool === 'curves') {
+        body = `<div class="row">${[['rgb', 'RGB'], ['r', 'R'], ['g', 'G'], ['b', 'B']].map(([k, n]) => `<button class="chip ${E.curveCh === k ? 'on' : ''}" data-act="curvech" data-v="${k}">${n}</button>`).join('')}<button class="chip" data-act="curve-reset">Сбросить</button></div>
+        <canvas id="curve" width="600" height="360"></canvas><p class="note">Коснитесь, чтобы добавить точку; тяните; двойной тап — удалить.</p>`;
+      } else if (E.colTool === 'grade') {
+        const z = (c.grade && c.grade[E.gradeZone]) || {};
+        body = `<div class="row">${[['sh', 'Тени'], ['mid', 'Средние'], ['hi', 'Света']].map(([k, n]) => `<button class="chip ${E.gradeZone === k ? 'on' : ''}" data-act="gradez" data-v="${k}">${n}</button>`).join('')}</div>` + sl('Оттенок', 'grade:h', 0, 360, (z.h || 0) * 360, 'class="hue"') + sl('Насыщенность', 'grade:s', 0, 100, (z.s || 0) * 100) + sl('Яркость', 'grade:l', -100, 100, (z.l || 0) * 100);
+      } else body = `<p class="note">Нажмите «Пипетка» и коснитесь на фото того, что должно быть белым или серым.</p><button class="chip ${E.adjMode === 'wb' ? 'on' : ''}" data-act="wb-pick">💧 Пипетка</button>`;
+      return groups + `<div class="scroll">${tools.map(([k, n]) => `<button class="chip ${E.colTool === k ? 'on' : ''}" data-act="coltool" data-v="${k}">${n}</button>`).join('')}</div><div class="pp">${body}</div>`;
     },
     retouch() {
       if (E.facesBusy) return `<p class="note pp">Ищу лица…</p>`;
@@ -215,9 +285,15 @@
       ${swatches(COLORS.concat(['#8e8e93']), E.brush.color, 'bcolor')}<div class="pp">${sl('Толщина', 'bsize', 1, 40, E.brush.size * 1000)}<p class="note">Каждый сеанс рисования — отдельный слой.</p></div>`;
     },
     frame() {
-      const fr = cur().frame;
-      return `<div class="scroll">${FRAMES.map(([k, n]) => `<button class="chip ${fr.type === k ? 'on' : ''}" data-act="ftype" data-v="${k}">${n}</button>`).join('')}</div>
-      ${fr.type === 'color' ? swatches(COLORS, fr.color, 'fcolor') : ''}<div class="pp">${fr.type !== 'none' ? sl('Ширина', 'fpct', 1, 15, fr.pct * 100) : ''}</div>${E.draft ? pendbar() : ''}`;
+      const fr = cur().frame, t = fr.type, fill = fr.fill || 'color';
+      const bordered = t !== 'none' && t !== 'round';
+      let opts = '';
+      if (t === 'canvas') opts += `<div class="scroll">${CANVAS_RATIOS.map(([n, v]) => `<button class="chip ${Math.abs((fr.ratio || 0) - v) < 1e-6 ? 'on' : ''}" data-act="fratio" data-v="${v}">${n}</button>`).join('')}</div>`;
+      if (t === 'canvas' || t === 'color') opts += `<div class="scroll">${[['color', 'Цвет'], ['grad', 'Градиент'], ['blur', 'Размытое фото']].map(([k, n]) => `<button class="chip ${fill === k ? 'on' : ''}" data-act="ffill" data-v="${k}">${n}</button>`).join('')}</div>`;
+      if ((t === 'canvas' || t === 'color') && fill !== 'blur') opts += swatches(COLORS, fr.color, 'fcolor');
+      if ((t === 'canvas' || t === 'color') && fill === 'grad') opts += swatches(COLORS, fr.color2, 'fcolor2');
+      return `<div class="scroll">${FRAMES.map(([k, n]) => `<button class="chip ${t === k ? 'on' : ''}" data-act="ftype" data-v="${k}">${n}</button>`).join('')}</div>${opts}
+      <div class="pp">${bordered || t === 'round' ? sl('Ширина', 'fpct', t === 'canvas' ? 0 : 1, 15, fr.pct * 100) : ''}${t !== 'round' ? sl('Скругление фото', 'frad', 0, 100, (fr.radius || 0) * 100) : ''}</div>${E.draft ? pendbar() : ''}`;
     },
   };
 
@@ -227,7 +303,7 @@
       if (!E.thumbs || E.thumbsFor !== E.src) {
         const sq = U.canvas(136, 136), p = E.src.proxy, m = Math.min(p.width, p.height);
         sq.getContext('2d').drawImage(p, (p.width - m) / 2, (p.height - m) / 2, m, m, 0, 0, 136, 136);
-        if (!TR) TR = new PX.GL.Renderer(U.canvas(136, 136));
+        if (!TR) TR = new PX.GL.Engine(U.canvas(136, 136));
         TR.setImage(sq);
         E.thumbs = PX.GL.FILTERS.map((f) => { TR.render(PX.GL.colorParams({ adj: {}, filter: { id: f.id, k: 1 } })); const c = U.canvas(136, 136); c.getContext('2d').drawImage(TR.c, 0, 0); return c; });
         E.thumbsFor = E.src;
@@ -240,7 +316,8 @@
     if (E.tab === t && panel.innerHTML) return;
     cancelDraft(); E.erase = []; E.drawLayer = null; E.effDraft = null;
     if (!['text', 'stickers'].includes(t)) E.sel = null;
-    E.tab = t; E.cratioSel = 0;
+    E.tab = t; E.cratioSel = 0; E.ptSel = -1; setAdjMode();
+    $('#tabs').hidden = t === 'quick';
     renderPanel(); render();
     if (t === 'retouch') ensureFaces();
     if (t === 'bg') ensureMask();
@@ -275,14 +352,32 @@
       case 'draft-no': cancelDraft(); return renderPanel();
       // обрезка
       case 'ratio': return setRatio(+v);
+      // быстрая правка
+      case 'quick': return quickToggle(v);
+      case 'quick-done': return setTab('filters');
       case 'rot-l': case 'rot-r': return setDoc(Object.assign(D.clone(E.doc), { geo: G.rotate(E.doc.geo, b.dataset.act === 'rot-r') }));
       case 'flip-h': case 'flip-v': return setDoc(Object.assign(D.clone(E.doc), { geo: G.flip(E.doc.geo, b.dataset.act === 'flip-h') }));
       case 'geo-reset': setDoc(Object.assign(D.clone(E.doc), { geo: G.defGeo() })); return renderPanel();
       // цвет
       case 'filter': { const n = D.clone(E.doc); n.color.filter = { id: v, k: 1 }; setDoc(n); return renderPanel(); }
-      case 'adjkey': E.adjKey = v; return renderPanel();
-      case 'autoenh': { const n = D.clone(E.doc); n.color.adj = PX.ai.autoEnhance(E.src.proxy); setDoc(n); toast('Улучшено автоматически'); return renderPanel(); }
-      case 'adjreset': { const n = D.clone(E.doc); n.color.adj = {}; setDoc(n); return renderPanel(); }
+      case 'adjgrp': { E.adjGroup = v; const g = ADJ_GROUPS.find((x) => x[0] === v); if (g[2]) E.adjKey = g[2][0][0]; setAdjMode(); return renderPanel(); }
+      case 'adjkey': E.adjKey = v; setAdjMode(); return renderPanel();
+      case 'autoenh': { const n = D.clone(E.doc); n.color.adj = Object.assign({}, n.color.adj, PX.ai.autoEnhance(E.src.proxy)); setDoc(n); toast('Улучшено автоматически'); return renderPanel(); }
+      case 'adjreset': { const n = D.clone(E.doc); n.color = { adj: {}, filter: n.color.filter }; setDoc(n); return renderPanel(); }
+      case 'graincol': { const n = D.clone(E.doc); n.color.adj.grainColor = n.color.adj.grainColor ? 0 : 1; setDoc(n); return renderPanel(); }
+      case 'ambcol': { const n = D.clone(E.doc); n.color.amb = Object.assign({ k: 0.5, x: 0.5, y: 0.3, size: 0.5 }, n.color.amb, { color: v }); setDoc(n); return renderPanel(); }
+      case 'raycol': { const n = D.clone(E.doc); n.color.ray = Object.assign({ k: 0.5, x: 0.2, y: 0.05, len: 0.5 }, n.color.ray, { color: v }); setDoc(n); return renderPanel(); }
+      case 'vistool': E.visTool = v; setAdjMode(); return renderPanel();
+      case 'coltool': E.colTool = v; setAdjMode(); return renderPanel();
+      case 'hslsel': E.hslSel = +v; return renderPanel();
+      case 'gradez': E.gradeZone = v; return renderPanel();
+      case 'curvech': E.curveCh = v; return renderPanel();
+      case 'curve-reset': { const n = D.clone(E.doc); if (n.color.curves) n.color.curves[E.curveCh] = [[0, 0], [1, 1]]; setDoc(n); return renderPanel(); }
+      case 'pt-del': { const n = D.clone(E.doc); n.color.points.splice(E.ptSel, 1); E.ptSel = -1; setDoc(n); return renderPanel(); }
+      case 'smart': { const n = D.clone(E.doc); n.color.smart = { mode: v, k: (n.color.smart && n.color.smart.k) == null ? 1 : n.color.smart.k, d: smartDelta(v) }; setDoc(n); return renderPanel(); }
+      case 'smart-off': { const n = D.clone(E.doc); delete n.color.smart; setDoc(n); return renderPanel(); }
+      case 'face-enh': return faceEnhance();
+      case 'wb-pick': E.adjMode = E.adjMode === 'wb' ? null : 'wb'; drawUI(); return renderPanel();
       // ретушь
       case 'faces-retry': E.an.faces = undefined; E.faceErr = null; return ensureFaces();
       case 'lipcol': E.lip = LIPS.findIndex((l) => l[1] === v); setDraft((dd) => { const op = retouchOp(dd); op.lipColor = U.hex2rgb(v); if (!op.bp.lips) op.bp.lips = 0.6; }, { fast: true }); return renderPanel();
@@ -334,8 +429,11 @@
         setDoc(n); return;
       }
       // рамка
-      case 'ftype': setDraft((dd) => { dd.frame.type = v; }); return renderPanel();
+      case 'ftype': setDraft((dd) => { dd.frame.type = v; if (v === 'canvas' && !dd.frame.ratio) { dd.frame.ratio = 1; dd.frame.pct = 0; } if (v !== 'canvas' && !dd.frame.pct) dd.frame.pct = 0.04; }); return renderPanel();
       case 'fcolor': setDraft((dd) => { dd.frame.color = v; }); return renderPanel();
+      case 'fcolor2': setDraft((dd) => { dd.frame.color2 = v; }); return renderPanel();
+      case 'fratio': setDraft((dd) => { dd.frame.ratio = +v; }); return renderPanel();
+      case 'ffill': setDraft((dd) => { dd.frame.fill = v; if (v === 'grad' && !dd.frame.color2) dd.frame.color2 = '#000000'; }); return renderPanel();
     }
   });
   function retouchOp(dd) { let op = opOf(dd, 'retouch'); if (!op) { op = { id: D.uid('T'), type: 'retouch', bp: {}, lipColor: U.hex2rgb(LIPS[E.lip][1]) }; dd.ops.push(op); } return op; }
@@ -344,28 +442,197 @@
     if (commitNow) { commit(); renderPanel(); }
   }
 
+
+  /* ================= Настройка: значения, режимы, умная коррекция ================= */
+  const DEF_OBJ = { amb: { k: 0, x: 0.5, y: 0.3, size: 0.5, color: '#ffd08a' }, ray: { k: 0, x: 0.2, y: 0.05, len: 0.5, color: '#fff2d6' }, shine: { k: 0, thr: 0.5, rad: 0.4, warm: 0 }, smart: { k: 1 } };
+  const defObj = (o) => Object.assign({}, DEF_OBJ[o] || {});
+  function adjVal(c, key) { if (key === 'amb' || key === 'ray') return (c[key] && c[key].k) || 0; return c.adj[key] || 0; }
+  function setAdjVal(c, key, v) { if (key === 'amb' || key === 'ray') c[key] = Object.assign(defObj(key), c[key] || {}, { k: v }); else c.adj[key] = v; }
+  function sliderDefault(k) {
+    return { fk: 100, tsize: 100, 'a:vigSize': 50, 'a:vigSoft': 50, 'x:shine.thr': 50, 'x:shine.rad': 40, 'x:amb.size': 50, 'x:ray.len': 50, 'x:smart.k': 100, 'pt:r': 15 }[k] || 0;
+  }
+  function setAdjMode() {
+    let m = null;
+    if (E.tab === 'adjust') {
+      if (E.adjGroup === 'visual' && E.visTool === 'points') m = 'points';
+      else if (E.adjGroup === 'vibe' && (E.adjKey === 'amb' || E.adjKey === 'ray')) m = E.adjKey;
+    }
+    E.adjMode = m;
+    if (E.P) drawUI();
+  }
+  // Пиксель общей карты L (кадр до цвета) в точке холста → [r,g,b] 0..1
+  function sampleL(cx, cy) {
+    const L = pipe.lastL && pipe.lastL.L; if (!L) return [0.5, 0.5, 0.5];
+    const [gx, gy] = canvasToG(cx, cy), x = U.clamp(Math.round(gx * L.width), 0, L.width - 1), y = U.clamp(Math.round(gy * L.height), 0, L.height - 1);
+    const d = U.ctx(L).getImageData(Math.max(0, x - 1), Math.max(0, y - 1), 3, 3).data; let r = 0, g = 0, b = 0, n = d.length / 4;
+    for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
+    return [r / n / 255, g / n / 255, b / n / 255];
+  }
+  // Температура/оттенок, при которых цвет становится нейтрально-серым (обратная формула шейдера)
+  function neutralize([r, g, b]) {
+    const w = U.clamp((b - r) / 0.24, -1, 1), t = U.clamp((g - r - 0.12 * w) / 0.135, -1, 1);
+    return { warmth: w, tint: t };
+  }
+  // Умная коррекция по гистограмме кадра: «Уровни», «Баланс белого», «Локальный контраст»
+  function smartDelta(mode) {
+    const L = pipe.lastL.L, d = U.ctx(L).getImageData(0, 0, L.width, L.height).data, n = L.width * L.height;
+    if (mode === 'local') return { localC: 0.45 };
+    let r = 0, g = 0, b = 0; const lum = new Float32Array(n);
+    for (let i = 0; i < n; i++) { r += d[i * 4]; g += d[i * 4 + 1]; b += d[i * 4 + 2]; lum[i] = (d[i * 4] * 0.2126 + d[i * 4 + 1] * 0.7152 + d[i * 4 + 2] * 0.0722) / 255; }
+    if (mode === 'wb') { const nz = neutralize([r / n / 255, g / n / 255, b / n / 255]); return { warmth: nz.warmth * 0.8, tint: nz.tint * 0.8 }; }
+    const s = Float32Array.from(lum).sort(), lo = s[Math.floor(n * 0.005)], hi = s[Math.floor(n * 0.995)];
+    return { contrast: U.clamp((1 / Math.max(0.2, hi - lo) - 1) * 0.5, 0, 0.6), brightness: U.clamp((0.5 - (lo + hi) / 2) * 0.8, -0.4, 0.4), whites: U.clamp((0.97 - hi) * 1.5, 0, 0.5), blacks: U.clamp(-(lo - 0.03) * 1.5, -0.5, 0.3) };
+  }
+  async function faceEnhance() {
+    await ensureFaces();
+    if (!E.an.faces || !E.an.faces.length) return toast('Лицо не найдено');
+    const n = D.clone(E.doc), op = retouchOp(n);
+    op.bp = Object.assign({}, op.bp, { smooth: Math.max(op.bp.smooth || 0, 0.35), eyes: Math.max(op.bp.eyes || 0, 0.35), whiten: Math.max(op.bp.whiten || 0, 0.1) });
+    await task('Улучшаю лицо…', () => { setDoc(n); renderNow(false); });
+    toast('Лицо улучшено. Подробнее — во вкладке «Ретушь».');
+  }
+
+  /* ================= Быстрая правка ================= */
+  const FACE_PRESET = { smooth: 0.6, whiten: 0.15, eyes: 0.4, teeth: 0.5 };
+  const scaleBp = (k) => { const o = {}; for (const key in FACE_PRESET) o[key] = FACE_PRESET[key] * k; return o; };
+  async function quickToggle(k) {
+    E.quickSel = k;
+    const n = D.clone(E.doc);
+    if (k === 'face') {
+      const i = n.ops.findIndex((o) => o.type === 'retouch' && o.quick);
+      if (i >= 0) n.ops.splice(i, 1);
+      else {
+        await ensureFaces();
+        if (!E.an.faces || !E.an.faces.length) { toast('Лицо не найдено'); return renderPanel(); }
+        n.ops.push({ id: D.uid('T'), type: 'retouch', quick: true, k: 0.7, bp: scaleBp(0.7), lipColor: U.hex2rgb(LIPS[0][1]) });
+      }
+      await task('Применяю…', () => { setDoc(n); renderNow(false); });
+      return renderPanel();
+    }
+    const q = (n.color.quick = Object.assign({}, n.color.quick));
+    if (q[k]) delete q[k]; else { q[k] = 0.7; if (k === 'auto') q.autoD = PX.ai.autoEnhance(E.src.proxy); }
+    setDoc(n); renderPanel();
+  }
+  function quickSet(d, k, v) {
+    if (k === 'face') { const op = d.ops.find((o) => o.type === 'retouch' && o.quick); if (op) { op.k = v; op.bp = scaleBp(v); } return; }
+    d.color.quick = Object.assign({}, d.color.quick); d.color.quick[k] = v;
+  }
+
+  /* ================= Кривые ================= */
+  function initCurve() {
+    const cv = $('#curve'), cx = cv.getContext('2d'), W = cv.width, H = cv.height;
+    const pts = () => { const c = cur().color.curves; return ((c && c[E.curveCh]) || [[0, 0], [1, 1]]).map((p) => p.slice()); };
+    const col = { rgb: '#ffffff', r: '#ff5a5a', g: '#5aff8a', b: '#5aa8ff' }[E.curveCh];
+    function draw() {
+      cx.clearRect(0, 0, W, H); cx.fillStyle = '#1d1d21'; cx.fillRect(0, 0, W, H);
+      cx.strokeStyle = '#ffffff22'; cx.lineWidth = 1;
+      for (let i = 1; i < 4; i++) { cx.beginPath(); cx.moveTo((W * i) / 4, 0); cx.lineTo((W * i) / 4, H); cx.moveTo(0, (H * i) / 4); cx.lineTo(W, (H * i) / 4); cx.stroke(); }
+      cx.strokeStyle = '#ffffff33'; cx.beginPath(); cx.moveTo(0, H); cx.lineTo(W, 0); cx.stroke();
+      const p = pts(), t = PX.GL.curveTable(p);
+      cx.strokeStyle = col; cx.lineWidth = 3; cx.beginPath();
+      for (let i = 0; i < 256; i++) { const x = (i / 255) * W, y = (1 - t[i]) * H; i ? cx.lineTo(x, y) : cx.moveTo(x, y); } cx.stroke();
+      cx.fillStyle = col; for (const [x, y] of p) { cx.beginPath(); cx.arc(x * W, (1 - y) * H, 11, 0, 7); cx.fill(); }
+    }
+    draw();
+    let drag = -1, lastTap = 0;
+    const pos = (e) => { const r = cv.getBoundingClientRect(); return [U.clamp((e.clientX - r.left) / r.width, 0, 1), U.clamp(1 - (e.clientY - r.top) / r.height, 0, 1)]; };
+    const save = (p) => { setDraft((d) => { d.color.curves = Object.assign({ rgb: [[0, 0], [1, 1]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [1, 1]] }, d.color.curves); d.color.curves[E.curveCh] = p; }); draw(); };
+    cv.onpointerdown = (e) => {
+      e.preventDefault(); try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+      const [x, y] = pos(e), p = pts(), r = cv.getBoundingClientRect(), tol = 22 / r.width;
+      let i = p.findIndex((q) => Math.abs(q[0] - x) < tol && Math.abs(q[1] - y) < tol * (r.width / r.height));
+      const now = Date.now();
+      if (i > 0 && i < p.length - 1 && now - lastTap < 300) { p.splice(i, 1); save(p); commit(); drag = -1; return; }
+      lastTap = now;
+      if (i < 0) { p.push([x, y]); p.sort((a, b) => a[0] - b[0]); i = p.findIndex((q) => q[0] === x && q[1] === y); save(p); }
+      drag = i;
+    };
+    cv.onpointermove = (e) => {
+      if (drag < 0) return; const p = pts(), [x, y] = pos(e);
+      const lo = drag > 0 ? p[drag - 1][0] + 0.01 : 0, hi = drag < p.length - 1 ? p[drag + 1][0] - 0.01 : 1;
+      p[drag] = [drag === 0 ? 0 : drag === p.length - 1 ? 1 : U.clamp(x, lo, hi), y]; save(p);
+    };
+    cv.onpointerup = cv.onpointercancel = () => { if (drag >= 0 && E.draft) commit(); drag = -1; };
+  }
+
+  /* ================= Отметки на фото (точки, источники света) ================= */
+  function drawAdjustUI(k) {
+    if (E.tab !== 'adjust' || !E.P) return;
+    const c = cur().color, I = E.P.F.I;
+    if (E.adjMode === 'points') {
+      (c.points || []).forEach((q, i) => {
+        const [x, y] = P3.apply(E.P.base, q.x * E.src.w, q.y * E.src.h), rr = q.r * Math.max(I.w, I.h);
+        uctx.save(); uctx.setLineDash([6 * k, 6 * k]); uctx.strokeStyle = '#ffffff99'; uctx.lineWidth = 1.5 * k; uctx.beginPath(); uctx.arc(x, y, rr, 0, 7); uctx.stroke(); uctx.restore();
+        uctx.beginPath(); uctx.arc(x, y, 11 * k, 0, 7); uctx.fillStyle = i === E.ptSel ? '#c8f53d' : '#ffffffcc'; uctx.fill(); uctx.lineWidth = 2 * k; uctx.strokeStyle = '#000'; uctx.stroke();
+      });
+    }
+    if (E.adjMode === 'amb' || E.adjMode === 'ray') {
+      const o = Object.assign(defObj(E.adjMode), c[E.adjMode] || {}), x = I.x + o.x * I.w, y = I.y + o.y * I.h;
+      uctx.beginPath(); uctx.arc(x, y, 14 * k, 0, 7); uctx.fillStyle = '#c8f53d'; uctx.fill(); uctx.lineWidth = 2 * k; uctx.strokeStyle = '#000'; uctx.stroke();
+      uctx.fillStyle = '#000'; uctx.font = `${16 * k}px sans-serif`; uctx.textAlign = 'center'; uctx.textBaseline = 'middle'; uctx.fillText(E.adjMode === 'ray' ? '☀' : '✦', x, y);
+    }
+  }
+  // Касание фото во вкладке «Настройка». Возвращает жест или null.
+  function adjustPointer(e) {
+    const [cx, cy] = toCanvas(e.clientX, e.clientY), k = view.width / Math.max(1, view.getBoundingClientRect().width);
+    if (E.adjMode === 'wb') {
+      const nz = neutralize(sampleL(cx, cy)), n = D.clone(E.doc); n.color.adj.warmth = nz.warmth; n.color.adj.tint = nz.tint;
+      E.adjMode = null; setDoc(n); renderPanel(); toast('Баланс белого выставлен'); return { mode: 'none' };
+    }
+    if (E.adjMode === 'points') {
+      const pts = cur().color.points || [];
+      let i = pts.findIndex((q) => { const [x, y] = P3.apply(E.P.base, q.x * E.src.w, q.y * E.src.h); return Math.hypot(x - cx, y - cy) < 26 * k; });
+      if (i < 0) {
+        if (pts.length >= 8) { toast('Не больше 8 точек'); return { mode: 'none' }; }
+        const [sx, sy] = canvasToSrc(cx, cy), [u, v] = srcNorm(sx, sy);
+        setDraft((d) => { d.color.points = (d.color.points || []).concat([{ x: u, y: v, r: 0.15, b: 0, c: 0, s: 0, w: 0, st: 0, col: sampleL(cx, cy) }]); });
+        i = pts.length; E.ptSel = i; commit(); renderPanel();
+      } else if (i !== E.ptSel) { E.ptSel = i; renderPanel(); drawUI(); }
+      return { mode: 'pt', i };
+    }
+    if (E.adjMode === 'amb' || E.adjMode === 'ray') { moveLight(cx, cy); return { mode: 'light' }; }
+    return null;
+  }
+  function moveLight(cx, cy) {
+    const [gx, gy] = canvasToG(cx, cy), key = E.adjMode;
+    setDraft((d) => { d.color[key] = Object.assign(defObj(key), d.color[key] || {}, { x: U.clamp(gx, 0, 1), y: U.clamp(gy, 0, 1) }); if (!d.color[key].k) d.color[key].k = 0.5; });
+  }
+
   panel.addEventListener('input', (e) => {
     const t = e.target, k = t.dataset.in; if (!k) return;
     const v = +t.value, out = t.parentElement && t.parentElement.querySelector('b');
     if (out) out.textContent = Math.round(v);
-    if (k === 'adj') setDraft((d) => { d.color.adj[E.adjKey] = v / 100; });
+    const [kind, key] = k.includes(':') ? [k.slice(0, k.indexOf(':')), k.slice(k.indexOf(':') + 1)] : [k, null];
+    if (kind === 'a') setDraft((d) => setAdjVal(d.color, key, v / 100));
+    else if (kind === 'x') setDraft((d) => { const [o, f] = key.split('.'); d.color[o] = Object.assign(defObj(o), d.color[o] || {}); d.color[o][f] = v / 100; });
+    else if (kind === 'hsl') setDraft((d) => { const nm = HSL_SW[E.hslSel][0]; d.color.hsl = d.color.hsl || {}; const cur3 = (d.color.hsl[nm] || [0, 0, 0]).slice(); cur3[+key] = v / 100; d.color.hsl[nm] = cur3; });
+    else if (kind === 'grade') setDraft((d) => { d.color.grade = d.color.grade || {}; const z = Object.assign({}, d.color.grade[E.gradeZone]); z[key] = key === 'h' ? v / 360 : v / 100; d.color.grade[E.gradeZone] = z; });
+    else if (kind === 'pt') setDraft((d) => { const q = d.color.points[E.ptSel]; if (q) q[key] = v / 100; });
+    else if (kind === 'q') setDraft((d) => quickSet(d, key, v / 100), { fast: key === 'face' });
     else if (k === 'fk') setDraft((d) => { d.color.filter.k = v / 100; });
-    else if (k === 'straight') setDraft((d) => { d.geo.straighten = v; });
-    else if (k.startsWith('bp:')) { setDraft((d) => { retouchOp(d).bp[k.slice(3)] = v / 100; }, { fast: true }); showPendbar(); }
+    else if (k === 'straight') { cropEl.classList.add('fine'); setDraft((d) => { d.geo.straighten = v; }); }
+    else if (k === 'persV' || k === 'persH') setDraft((d) => { d.geo[k] = v / 100; });
+    else if (kind === 'bp') { setDraft((d) => { retouchOp(d).bp[key] = v / 100; }, { fast: true }); showPendbar(); }
     else if (k === 'effs') setDraft((d) => { d.ops.find((o) => o.id === E.effDraft).s = v / 100; }, { fast: true });
     else if (k === 'txt') { setDraft((d) => { const f = D.findLayer(d, E.sel); if (f) f.layer.text = t.value; }); }
     else if (k === 'tsize') setDraft((d) => { const f = D.findLayer(d, E.sel); if (f) f.layer.scale = v / 100; });
     else if (k === 'bsize') E.brush.size = v / 1000;
     else if (k === 'esize') E.eraseSize = v / 100;
     else if (k === 'fpct') setDraft((d) => { d.frame.pct = v / 100; });
+    else if (k === 'frad') setDraft((d) => { d.frame.radius = v / 100; });
   });
-  panel.addEventListener('change', (e) => { const k = e.target.dataset.in; if (['adj', 'fk', 'straight', 'txt', 'tsize'].includes(k)) commit(); });
+  // Слайдеры с пендбаром (рамка, ретушь, эффекты) применяются кнопкой; остальные — по отпусканию
+  panel.addEventListener('change', (e) => {
+    const k = e.target.dataset.in || ''; cropEl.classList.remove('fine');
+    if (/^(bp:|effs|fpct|frad)/.test(k) || !E.draft) return;
+    commit(); if (/^(a:|x:|q:|pt:)/.test(k)) refreshDots();
+  });
   function showPendbar() { if (!panel.querySelector('.pendbar')) panel.insertAdjacentHTML('beforeend', pendbar()); }
   // двойной тап по слайдеру — сброс
   let lastSlTap = 0;
   panel.addEventListener('pointerup', (e) => {
     const t = e.target; if (t.type !== 'range') return;
-    const now = Date.now(); if (now - lastSlTap < 300) { t.value = t.dataset.in === 'fk' || t.dataset.in === 'tsize' ? 100 : 0; t.dispatchEvent(new Event('input', { bubbles: true })); t.dispatchEvent(new Event('change', { bubbles: true })); }
+    const now = Date.now(); if (now - lastSlTap < 300) { t.value = sliderDefault(t.dataset.in); t.dispatchEvent(new Event('input', { bubbles: true })); t.dispatchEvent(new Event('change', { bubbles: true })); }
     lastSlTap = now;
   });
 
@@ -376,9 +643,9 @@
     const c = cur().geo.crop;
     Object.assign(cropEl.style, { left: c.x * 100 + '%', top: c.y * 100 + '%', width: c.w * 100 + '%', height: c.h * 100 + '%' });
   }
-  function setRatio(v) {
-    const info = G.info(E.doc.geo, E.src.w, E.src.h), pw = info.pw, ph = info.ph;
-    E.cratioSel = v;
+  function setRatio(i) {
+    const info = G.info(E.doc.geo, E.src.w, E.src.h), pw = info.pw, ph = info.ph, v = RATIOS[i][1];
+    E.cratioSel = i;
     const r = v === -1 ? pw / ph : v; // «Оригинал» — пропорции фото (с учётом поворота)
     const n = D.clone(E.doc);
     if (v === 0) n.geo.crop = { x: 0, y: 0, w: 1, h: 1 };
@@ -401,7 +668,7 @@
       let x0 = x, y0 = y, x1 = x + w, y1 = y + h;
       if (cd.h.includes('l')) x0 = U.clamp(x + dx, 0, x1 - mn); else x1 = U.clamp(x1 + dx, x0 + mn, 1);
       if (cd.h.includes('t')) y0 = U.clamp(y + dy, 0, y1 - mn); else y1 = U.clamp(y1 + dy, y0 + mn, 1);
-      const rn = E.cratioSel ? E.cratio : 0;
+      const rn = E.cratioSel ? E.cratio : 0; // 0 — «Свободно»
       if (rn > 0) { let nw = x1 - x0, nh = y1 - y0; if (nw / nh > rn) nw = nh * rn; else nh = nw / rn; if (cd.h.includes('l')) x0 = x1 - nw; else x1 = x0 + nw; if (cd.h.includes('t')) y0 = y1 - nh; else y1 = y0 + nh; }
       x = x0; y = y0; w = x1 - x0; h = y1 - y0;
     }
@@ -433,6 +700,7 @@
       const onObj = (E.tab === 'text' || E.tab === 'stickers') && hitTest(e.clientX, e.clientY);
       if (!onObj && now - lastTap.t < 280 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30 && !['draw', 'erase'].includes(E.tab)) { E.view = { z: 1, x: 0, y: 0 }; applyView(); lastTap.t = 0; gm = null; return; }
       lastTap = { t: now, x: e.clientX, y: e.clientY };
+      if (E.tab === 'adjust' && E.adjMode) { gm = adjustPointer(e); if (gm) { gm.id = e.pointerId; return; } }
       const [cx, cy] = toCanvas(e.clientX, e.clientY), [sx, sy] = canvasToSrc(cx, cy), [u, v] = srcNorm(sx, sy);
       if (E.tab === 'draw') {
         if (!E.draft) E.draft = D.clone(E.doc);
@@ -465,6 +733,14 @@
   stage.addEventListener('pointermove', (e) => {
     if (!ptrs.has(e.pointerId) || !gm) return;
     ptrs.set(e.pointerId, stagePt(e));
+    if (gm.mode === 'pt' || gm.mode === 'light') {
+      if (e.pointerId !== gm.id) return;
+      const [cx, cy] = toCanvas(e.clientX, e.clientY);
+      if (gm.mode === 'light') moveLight(cx, cy);
+      else { const [sx, sy] = canvasToSrc(cx, cy), [u, v] = srcNorm(sx, sy); setDraft((d) => { const q = d.color.points[gm.i]; q.x = u; q.y = v; q.col = sampleL(cx, cy); }); }
+      gm.moved = true; return;
+    }
+    if (gm.mode === 'none') return;
     if (gm.mode === 'stroke' || gm.mode === 'erase') {
       if (e.pointerId !== gm.id) return;
       const [cx, cy] = toCanvas(e.clientX, e.clientY), [sx, sy] = canvasToSrc(cx, cy);
@@ -496,6 +772,7 @@
     ptrs.delete(e.pointerId);
     if (gm && (gm.mode === 'stroke') && e.pointerId === gm.id) { gm = null; commit(); return; }
     if (gm && gm.mode === 'erase' && e.pointerId === gm.id) { gm = null; return; }
+    if (gm && (gm.mode === 'pt' || gm.mode === 'light' || gm.mode === 'none')) { if (E.draft) commit(); gm = null; return; }
     if (gm && (gm.mode === 'obj' || gm.mode === 'pinchObj')) {
       // жест объекта заканчивается при отпускании любого пальца — сохраняем результат в историю
       if (gm.changed) { commit(); syncSizeSlider(); } else cancelDraft();
@@ -644,7 +921,7 @@
     E.an = an; E.thumbs = null; E.faceErr = null;
     $('#b-split').classList.remove('on'); applyView();
     $('#home').classList.add('hidden'); $('#editor').classList.remove('hidden');
-    E.tab = tab || 'filters'; renderPanel(); updHist();
+    E.tab = tab || 'filters'; $('#tabs').hidden = E.tab === 'quick'; setAdjMode(); renderPanel(); updHist();
     await U.nextFrame(); renderNow(false);
     if (src.downscaled) toast(`Браузер уменьшил фото при открытии до ${src.w}×${src.h} (исходник ${src.declaredW} px по ширине).`, 6000);
     if (E.tab === 'retouch') ensureFaces();

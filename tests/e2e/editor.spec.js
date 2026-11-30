@@ -97,3 +97,22 @@ test('экспорт 48 Мп (8064×6048) в оригинальном разре
   expect(dims[1]).toBeGreaterThan(3_000_000);
   expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
 });
+
+test('экспорт 48 Мп со всеми тяжёлыми настройками, перспективой и холстом', async ({ page }) => {
+  test.setTimeout(420_000);
+  const file = fixture('photo-8064x6048.jpg', () => makeJpeg(8064, 6048, 90));
+  await go(page); await openPhoto(page, file);
+  await page.evaluate(() => {
+    const n = PXDoc.clone(PXApp.E.doc);
+    n.color.adj = { structure: 0.5, dehaze: 0.4, sharpen: 0.5, refine: 0.3, denoise: 0.3, grain: 0.4, distortion: -0.2, ca: 0.5, vignette: 0.4, halation: 0.4, canvasTex: 0.3 };
+    n.color.shine = { k: 0.5, thr: 0.4, rad: 0.5, warm: 0.3 }; n.color.ray = { k: 0.5, x: 0.8, y: 0.1, len: 0.6 };
+    n.color.curves = { rgb: [[0, 0.03], [0.5, 0.55], [1, 0.97]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [1, 1]] };
+    n.geo = Object.assign(PXGeom.defGeo(), { persV: 0.3, straighten: 4 });
+    n.frame = { type: 'canvas', ratio: 1, pct: 0, fill: 'blur', radius: 0.2 };
+    PXApp.setDoc(n); PXApp.renderNow(false);
+  });
+  const t0 = Date.now();
+  expect(await saveAndGetSize(page)).toEqual([8064, 8064]);
+  test.info().annotations.push({ type: 'export-48mp-heavy', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
+  expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
+});

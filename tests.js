@@ -155,6 +155,136 @@
     const j = await decode((await A.exportNow({ format: 'jpeg' })).blob); const w = px(j, 300, 150); ok(w[0] > 245 && w[1] > 245 && w[2] > 245, 'белый ' + w);
   });
 
+
+  /* ===== этап 2: настройка, обрезка, холст, быстрая правка ===== */
+  async function palette(W = 1600, H = 1200) {
+    // картинка с узнаваемыми областями: красная, синяя, серо-голубая (для пипетки), светлое «небо», тёмные тени
+    const c = U.canvas(W, H), x = c.getContext('2d');
+    const g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#dfe9f5'); g.addColorStop(0.5, '#7f8a96'); g.addColorStop(1, '#1d2026'); x.fillStyle = g; x.fillRect(0, 0, W, H);
+    x.fillStyle = '#d23a2a'; x.fillRect(W * 0.08, H * 0.55, W * 0.2, H * 0.3);
+    x.fillStyle = '#2a4fd2'; x.fillRect(W * 0.38, H * 0.55, W * 0.2, H * 0.3);
+    x.fillStyle = '#8c96b4'; x.fillRect(W * 0.68, H * 0.55, W * 0.2, H * 0.3);
+    for (let i = 0; i < 60; i++) { x.fillStyle = `hsl(${i * 47},60%,${35 + (i % 4) * 12}%)`; x.fillRect((i * 131) % W, H * 0.05 + ((i * 71) % (H * 0.4)), W * 0.03, W * 0.03); }
+    x.fillStyle = '#fff'; x.beginPath(); x.arc(W * 0.8, H * 0.15, W * 0.05, 0, 7); x.fill();
+    return new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95));
+  }
+  const viewCopy = () => { const v = $('#view'), c = U.canvas(v.width, v.height); c.getContext('2d').drawImage(v, 0, 0); return c; };
+  const meanDiff = (a, b) => diff(a, b, 1000).mean;
+  const ALL_ADJ = [].concat(...[
+    ['exposure', 0.5], ['brightness', 0.5], ['contrast', 0.5], ['highlights', -0.6], ['shadows', 0.6], ['whites', 0.6], ['blacks', -0.6], ['brilliance', 0.7], ['warmth', 0.6], ['tint', 0.6],
+    ['saturation', 0.6], ['vibrance', 0.7], ['fade', 0.6], ['dehaze', 0.7], ['dehaze', -0.7], ['sharpen', 1], ['structure', 0.8], ['blur', 0.6], ['refine', 0.9], ['denoise', 1], ['grain', 0.8],
+    ['canvasTex', 0.9], ['fresh', 0.8], ['fadedFilm', 0.8], ['halation', 0.9], ['leaks', 0.8], ['vignette', 0.7], ['vignette', -0.7], ['ca', 1], ['distortion', 0.6], ['distortion', -0.6],
+  ].map((x) => [x]));
+  await test('Этап 2: открытие тестовой палитры', async () => { await A.openBlob(await palette(), 'adjust', 'палитра'); await settle(); ok(E.tab === 'adjust'); });
+  const base0 = viewCopy();
+  const cleanDoc = () => withDoc((n) => { n.color = { adj: {}, filter: { id: 'none', k: 1 } }; n.geo = G.defGeo(); n.frame = { type: 'none' }; n.layers = []; n.ops = []; });
+  // На гладкой синтетической картинке детализации/шумоподавлению/резкости почти нечего менять — порог ниже
+  const SUBTLE = { grain: 0.15, ca: 0.15, sharpen: 0.1, refine: 0.03, denoise: 0.03, canvasTex: 0.15 };
+  for (const [key, val] of ALL_ADJ) await test(`Настройка «${key}» ${val > 0 ? '+' : '−'}: применяется и отменяется`, async () => {
+    cleanDoc();
+    withDoc((n) => { n.color.adj = { [key]: val }; });
+    const d = meanDiff(viewCopy(), base0); ok(d > (SUBTLE[key] || 0.6), `изменение ${d.toFixed(3)}`);
+    click('#b-undo'); A.renderNow(false); ok(meanDiff(viewCopy(), base0) < 0.05, 'после отмены — как было');
+  });
+  const OBJ_ADJ = [['Сияние', (c) => { c.shine = { k: 0.9, thr: 0.3, rad: 0.5, warm: 0.5 }; }], ['Эффект Тиндаля', (c) => { c.ray = { k: 0.9, x: 0.8, y: 0.15, len: 0.7, color: '#fff2d6' }; }],
+    ['Рассеянный свет', (c) => { c.amb = { k: 0.9, x: 0.3, y: 0.3, size: 0.6, color: '#ffd08a' }; }], ['HSL красный', (c) => { c.hsl = { red: [0.8, 0.6, 0.3] }; }],
+    ['Кривые', (c) => { c.curves = { rgb: [[0, 0], [0.25, 0.12], [0.75, 0.9], [1, 1]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [0.5, 0.62], [1, 1]] }; }],
+    ['Цветокоррекция', (c) => { c.grade = { sh: { h: 0.55, s: 0.8, l: 0.1 }, hi: { h: 0.08, s: 0.7, l: 0 } }; }],
+    ['Выборочная точка', (c) => { c.points = [{ x: 0.18, y: 0.7, r: 0.15, b: 0.8, c: 0.4, s: 0.6, w: 0.3, st: 0.5, col: [0.82, 0.23, 0.16] }]; }],
+    ['Умная: уровни', (c) => { c.smart = { mode: 'levels', k: 1, d: { contrast: 0.4, whites: 0.3, blacks: -0.3 } }; }], ['Умная: локальный контраст', (c) => { c.smart = { mode: 'local', k: 1, d: { localC: 0.6 } }; }]];
+  for (const [name, fn] of OBJ_ADJ) await test(`Настройка «${name}»: применяется`, async () => {
+    cleanDoc(); withDoc((n) => { fn(n.color); });
+    ok(meanDiff(viewCopy(), base0) > 0.4, 'изменение ' + meanDiff(viewCopy(), base0).toFixed(3));
+    click('#b-undo'); A.renderNow(false);
+  });
+  const allOn = (n) => {
+    n.color = { adj: { exposure: 0.1, contrast: 0.2, highlights: -0.3, shadows: 0.3, whites: 0.2, blacks: -0.2, brilliance: 0.3, warmth: 0.2, saturation: 0.2, vibrance: 0.2, dehaze: 0.5, sharpen: 0.6, structure: 0.5, refine: 0.4, denoise: 0.4,
+      grain: 0.5, grainSize: 0.6, grainColor: 1, canvasTex: 0.5, halation: 0.5, leaks: 0.5, leakHue: 0.1, vignette: 0.5, vigSize: 0.3, vigSoft: 0.6, ca: 0.8, distortion: -0.3, fresh: 0.3, fadedFilm: 0.3 },
+      filter: { id: 'film', k: 0.8 }, shine: { k: 0.6, thr: 0.4, rad: 0.5, warm: 0.3 }, ray: { k: 0.6, x: 0.8, y: 0.15, len: 0.6 }, amb: { k: 0.5, x: 0.3, y: 0.3, size: 0.5 },
+      hsl: { red: [0.3, 0.3, 0.1], blue: [-0.2, 0.4, 0] }, curves: { rgb: [[0, 0.05], [0.5, 0.55], [1, 0.95]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [1, 1]] },
+      grade: { sh: { h: 0.6, s: 0.5 }, mid: { h: 0.1, s: 0.3 }, hi: { h: 0.12, s: 0.4 } }, points: [{ x: 0.5, y: 0.7, r: 0.2, b: 0.4, c: 0.3, s: 0.3, w: 0.2, st: 0.4, col: [0.2, 0.3, 0.8] }],
+      smart: { mode: 'local', k: 1, d: { localC: 0.3 } }, quick: { haze: 0.4, bright: 0.3 } };
+  };
+  await test('Все параметры «Настройки» разом: тайлы 256 px = один кусок (без швов)', async () => {
+    withDoc(allOn);
+    const a = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
+    const r = seams(a, b, 256); ok(r.over / r.n < 0.00005 && r.mx <= 10, `расхождений ${r.over} (у границ ${r.edge}), макс ${r.mx}`);
+  });
+  await test('Все параметры: превью совпадает с экспортом', async () => {
+    withDoc((n) => { allOn(n); n.color.adj.grain = 0; n.color.adj.canvasTex = 0; });
+    const ex = await decode((await A.exportNow({ format: 'png' })).blob), v = $('#view'), small = U.canvas(v.width, v.height); small.getContext('2d').drawImage(ex, 0, 0, v.width, v.height);
+    const r = diff(small, v, 30); ok(r.mean < 5, 'средняя разница ' + r.mean.toFixed(2)); ok(r.over / r.n < 0.02, 'сильных расхождений ' + r.over);
+  });
+  await test('Перспектива: экспорт без швов и в том же размере, поворот сохраняет вид', async () => {
+    withDoc((n) => { n.color = { adj: { sharpen: 0.5 }, filter: { id: 'none', k: 1 } }; n.geo = Object.assign(G.defGeo(), { persV: 0.5, persH: -0.3, straighten: 8 }); n.layers = [D.newLayer('text', { x: 0.5, y: 0.4, size: 0.06, rot: 0, scale: 1, text: 'Пер', color: '#fff', font: 0, bold: true })]; });
+    ok(meanDiff(viewCopy(), base0) > 1, 'вид изменился');
+    const a = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
+    ok(a.width === 1600 && a.height === 1200, `${a.width}x${a.height}`);
+    withDoc((n) => { n.layers = []; });
+    const a2 = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob), b2 = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
+    const r = seams(a2, b2, 256); ok(r.mx <= 6 && r.over === 0, `перспектива: расхождений ${r.over}, макс ${r.mx}`);
+    const v0 = viewCopy(); click('[data-tab="crop"]'); click('[data-act="rot-r"]'); click('[data-act="rot-l"]'); click('[data-tab="adjust"]'); await settle();
+    ok(meanDiff(viewCopy(), v0) < 0.5, 'поворот туда-обратно не меняет вид');
+  });
+  await test('Обрезка: все пропорции и пресеты, выпрямление ±45°, перспектива через ползунки', async () => {
+    withDoc((n) => { n.geo = G.defGeo(); n.layers = []; n.color = { adj: {}, filter: { id: 'none', k: 1 } }; });
+    click('[data-tab="crop"]'); await settle();
+    const want = { 2: 1, 3: 0.8, 4: 1.25, 5: 0.75, 6: 4 / 3, 7: 2 / 3, 8: 1.5, 9: 9 / 16, 10: 16 / 9, 11: 21 / 9, 12: 9 / 16, 13: 0.8, 14: 16 / 9 };
+    for (const [i, r] of Object.entries(want)) { click(`[data-act="ratio"][data-v="${i}"]`); const inf = G.info(E.doc.geo, E.src.w, E.src.h); near(inf.gw / inf.gh, r, 0.01, 'пропорция ' + i); }
+    input('[data-in="straight"]', 45, true); ok(E.doc.geo.straighten === 45);
+    input('[data-in="persV"]', 60, true); input('[data-in="persH"]', -40, true); near(E.doc.geo.persV, 0.6, 1e-9); near(E.doc.geo.persH, -0.4, 1e-9);
+    const ex = await A.exportNow({ format: 'jpeg' }); near(ex.width / ex.height, 16 / 9, 0.01, 'экспорт в пропорции');
+    click('[data-act="geo-reset"]'); ok(!E.doc.geo.persV && E.doc.geo.straighten === 0);
+  });
+  await test('Холст: 1:1 без обрезки, заливка цветом / градиентом / размытым фото, скругление', async () => {
+    click('[data-tab="frame"]'); click('[data-act="ftype"][data-v="canvas"]'); click('[data-act="fratio"][data-v="1"]'); click('[data-act="draft-ok"]');
+    let ex = await A.exportNow({ format: 'png' }); ok(ex.width === 1600 && ex.height === 1600, `${ex.width}x${ex.height}`);
+    for (const f of ['grad', 'blur']) {
+      click('[data-act="ffill"][data-v="' + f + '"]'); input('[data-in="frad"]', 40); click('[data-act="draft-ok"]'); ok(E.doc.frame.fill === f);
+      const a = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
+      const r = seams(a, b, 256); ok(r.mx <= 6 && r.over === 0, `${f}: расхождений ${r.over}, макс ${r.mx}`);
+      ok(px(a, 5, 5)[3] === 255, 'поля непрозрачные');
+    }
+    const top = px(await decode((await A.exportNow({ format: 'png' })).blob), 800, 20); ok(top[3] === 255, 'холст сверху залит');
+    click('[data-act="ftype"][data-v="none"]'); click('[data-act="draft-ok"]'); ex = await A.exportNow({ format: 'jpeg' }); ok(ex.height === 1200);
+  });
+  await test('Настройка через интерфейс: группы, ползунок, двойной тап — сброс, точки, пипетка, кривые', async () => {
+    click('[data-tab="adjust"]');
+    for (const g of ['basic', 'visual', 'texture', 'vibe', 'color', 'optics']) { click(`[data-act="adjgrp"][data-v="${g}"]`); ok(E.adjGroup === g && $('#panel').innerHTML.length > 50, g); }
+    click('[data-act="adjgrp"][data-v="texture"]'); click('[data-act="adjkey"][data-v="structure"]'); input('[data-in="a:structure"]', 60, true); near(E.doc.color.adj.structure, 0.6, 1e-9);
+    const sl = $('[data-in="a:structure"]'); sl.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); sl.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); ok(!E.doc.color.adj.structure, 'двойной тап сбросил');
+    // выборочная точка тапом
+    click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="points"]'); ok(E.adjMode === 'points');
+    const n0 = (E.doc.color.points || []).length; ptr('pointerdown', 0.18, 0.7, 1); ptr('pointerup', 0.18, 0.7, 1);
+    ok(E.doc.color.points.length === n0 + 1 && E.ptSel === n0, 'точка добавлена'); input('[data-in="pt:b"]', 80, true); near(E.doc.color.points[n0].b, 0.8, 1e-9);
+    // пипетка по серо-голубому квадрату
+    click('[data-act="adjgrp"][data-v="color"]'); click('[data-act="coltool"][data-v="wb"]'); click('[data-act="wb-pick"]'); ok(E.adjMode === 'wb');
+    await sleep(300); ptr('pointerdown', 0.78, 0.7, 1); ptr('pointerup', 0.78, 0.7, 1); await sleep(60);
+    ok(E.doc.color.adj.warmth > 0.05, 'теплее для голубого: ' + E.doc.color.adj.warmth);
+    // кривые: касание добавляет точку
+    click('[data-act="coltool"][data-v="curves"]'); const cv = $('#curve'), r = cv.getBoundingClientRect();
+    cv.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 3, clientX: r.left + r.width * 0.5, clientY: r.top + r.height * 0.3, bubbles: true }));
+    cv.dispatchEvent(new PointerEvent('pointerup', { pointerId: 3, bubbles: true }));
+    ok(E.doc.color.curves && E.doc.color.curves.rgb.length === 3, 'точка кривой');
+    click('[data-act="coltool"][data-v="hsl"]'); click('[data-act="hslsel"][data-v="5"]'); input('[data-in="hsl:1"]', 50, true); near(E.doc.color.hsl.blue[1], 0.5, 1e-9);
+    click('[data-act="coltool"][data-v="grade"]'); click('[data-act="gradez"][data-v="hi"]'); input('[data-in="grade:h"]', 180, true); near(E.doc.color.grade.hi.h, 0.5, 1e-9);
+    click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="smart"]'); click('[data-act="smart"][data-v="levels"]'); ok(E.doc.color.smart.mode === 'levels' && Object.keys(E.doc.color.smart.d).length >= 3);
+    click('[data-act="vistool"][data-v="shine"]'); input('[data-in="x:shine.k"]', 70, true); near(E.doc.color.shine.k, 0.7, 1e-9);
+    click('[data-act="adjgrp"][data-v="vibe"]'); click('[data-act="adjkey"][data-v="ray"]'); ok(E.adjMode === 'ray'); ptr('pointerdown', 0.9, 0.1, 1); ptr('pointerup', 0.9, 0.1, 1);
+    ok(E.doc.color.ray && E.doc.color.ray.x > 0.8 && E.doc.color.ray.k > 0, 'источник лучей поставлен');
+    const ex = await A.exportNow({ format: 'jpeg' }); ok(ex.width === 1600 && ex.height === 1200, 'экспорт в исходном размере');
+  });
+  await test('Быстрая правка: экран после выбора фото, переключатели, «Редактировать дальше»', async () => {
+    await A.openBlob(await palette(800, 600), 'quick', 'быстро'); await settle();
+    ok(E.tab === 'quick' && $('#tabs').hidden, 'экран быстрой правки, вкладки скрыты');
+    const v0 = viewCopy();
+    for (const k of ['auto', 'haze', 'bright', 'vivid']) { click(`[data-act="quick"][data-v="${k}"]`); ok(E.doc.color.quick[k] > 0, k); }
+    input('[data-in="q:vivid"]', 100, true); near(E.doc.color.quick.vivid, 1, 1e-9);
+    A.renderNow(false); ok(meanDiff(viewCopy(), v0) > 1, 'фото изменилось');
+    click('[data-act="quick"][data-v="haze"]'); ok(!E.doc.color.quick.haze, 'выключилось');
+    click('[data-act="quick-done"]'); ok(E.tab === 'filters' && !$('#tabs').hidden, 'обычный редактор');
+  });
+
   /* ===== интерфейс ===== */
   await test('Все вкладки открываются без ошибок', async () => {
     await A.openBlob(await jpeg(1600, 1200), 'filters', 'ui'); await settle();
@@ -162,15 +292,15 @@
   });
   await test('Фильтр и настройка: черновик, коммит, отмена и возврат', async () => {
     click('[data-act="filter"][data-v="bw"]'); ok(E.doc.color.filter.id === 'bw');
-    click('[data-tab="adjust"]'); click('[data-act="adjkey"][data-v="contrast"]');
-    input('[data-in="adj"]', 40); ok(E.draft && !E.doc.color.adj.contrast, 'пока черновик'); input('[data-in="adj"]', 40, true); near(E.doc.color.adj.contrast, 0.4, 1e-9);
+    click('[data-tab="adjust"]'); click('[data-act="adjgrp"][data-v="basic"]'); click('[data-act="adjkey"][data-v="contrast"]');
+    input('[data-in="a:contrast"]', 40); ok(E.draft && !E.doc.color.adj.contrast, 'пока черновик'); input('[data-in="a:contrast"]', 40, true); near(E.doc.color.adj.contrast, 0.4, 1e-9);
     const h = E.hist.i; click('#b-undo'); ok(!E.doc.color.adj.contrast); click('#b-redo'); ok(E.hist.i === h && E.doc.color.adj.contrast === 0.4);
     click('[data-act="autoenh"]'); ok(Object.keys(E.doc.color.adj).length >= 5);
   });
   await test('Миниатюры фильтров отрисованы', async () => { click('[data-tab="filters"]'); await waitFor(() => $$('#thumbs canvas').every((c) => c.width === 136), 4000, 'миниатюры'); });
   await test('Обрезка: пропорция 1:1, поворот, выпрямление, сброс', async () => {
     click('[data-tab="crop"]'); await settle(); ok(!$('#crop').hidden, 'рамка обрезки видна');
-    click('[data-act="ratio"][data-v="1"]'); const c = E.doc.geo.crop, info = G.info(E.doc.geo, E.src.w, E.src.h); near(c.w * info.pw, c.h * info.ph, 2, '1:1');
+    click('[data-act="ratio"][data-v="2"]'); const c = E.doc.geo.crop, info = G.info(E.doc.geo, E.src.w, E.src.h); near(c.w * info.pw, c.h * info.ph, 2, '1:1');
     click('[data-act="rot-r"]'); ok(E.doc.geo.rot === 1);
     input('[data-in="straight"]', 12, true); ok(E.doc.geo.straighten === 12);
     click('[data-tab="filters"]'); await settle(); const i2 = G.info(E.doc.geo, E.src.w, E.src.h); near(i2.gw, i2.gh, 2, 'кадр квадратный');
@@ -184,11 +314,11 @@
     click('[data-act="tg"][data-v="outline"]'); ok(L().outline && $('#txt').value === 'a</textarea><b>x</b> & "q"', 'спецсимволы');
     ok($$('[data-act="font"]').length === 7 && $$('[data-act="font"]').every((f) => f.style.fontFamily.length > 3), 'шрифты');
     await settle();
-    const v = $('#view'), r0 = v.getBoundingClientRect(), [cx, cy] = M.apply(E.P.base, L().x * E.src.w, L().y * E.src.h);
+    const v = $('#view'), r0 = v.getBoundingClientRect(), [cx, cy] = G.P3.apply(E.P.base, L().x * E.src.w, L().y * E.src.h);
     const fx = cx / v.width, fy = cy / v.height, x0 = L().x;
     ptr('pointerdown', fx, fy, 1); ptr('pointermove', fx + 0.1, fy, 1); ptr('pointerup', fx + 0.1, fy, 1);
     ok(L().x > x0 + 0.05, 'сдвинулся: ' + x0 + ' → ' + L().x); await settle();
-    const [cx2, cy2] = M.apply(E.P.base, L().x * E.src.w, L().y * E.src.h), gx = cx2 / v.width, gy = cy2 / v.height;
+    const [cx2, cy2] = G.P3.apply(E.P.base, L().x * E.src.w, L().y * E.src.h), gx = cx2 / v.width, gy = cy2 / v.height;
     ptr('pointerdown', gx, gy, 1); ptr('pointerdown', gx + 0.05, gy, 2); ptr('pointermove', gx + 0.15, gy + 0.05, 2); ptr('pointerup', gx + 0.15, gy + 0.05, 2); ptr('pointerup', gx, gy, 1);
     ok(L().scale > 2, 'масштаб ' + L().scale); ok(Math.abs(L().rot) > 0.2, 'поворот ' + L().rot);
     click('#b-undo'); near(L().scale, 1, 1e-9, 'отмена масштаба');
@@ -278,6 +408,13 @@
       await A.openBlob(portrait, 'retouch', 'портрет'); await waitFor(() => E.an.faces && E.an.faces.length === 1 && $('#busy').hidden, 40000, 'лица');
       input('[data-in="bp:smooth"]', 70); input('[data-in="bp:bigEyes"]', 40); click('[data-act="draft-ok"]');
       ok(E.doc.ops.some((o) => o.type === 'retouch' && o.bp.smooth === 0.7)); const ex = await A.exportNow({ format: 'jpeg' }); ok(ex.width === E.src.w);
+    });
+    await test('Модели: «Улучшить лицо» и авто-ретушь в быстрой правке', async () => {
+      click('[data-tab="adjust"]'); click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="face"]'); click('[data-act="face-enh"]');
+      await waitFor(() => { const o = E.doc.ops.find((x) => x.type === 'retouch'); return o && o.bp.eyes >= 0.35 && $('#busy').hidden; }, 20000, 'улучшение лица');
+      await A.openBlob(portrait, 'quick', 'портрет-быстро'); await settle();
+      click('[data-act="quick"][data-v="face"]'); await waitFor(() => E.doc.ops.some((o) => o.quick) && $('#busy').hidden, 40000, 'авто-ретушь');
+      input('[data-in="q:face"]', 40, true); const op = E.doc.ops.find((o) => o.quick); near(op.k, 0.4, 1e-9); near(op.bp.smooth, 0.24, 1e-6);
     });
     await test('Модели: маска человека, размытие и прозрачный фон', async () => {
       click('[data-tab="bg"]'); await waitFor(() => E.an.personMask && $('#busy').hidden, 40000, 'маска');

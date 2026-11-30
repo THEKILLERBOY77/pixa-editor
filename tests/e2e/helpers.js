@@ -67,12 +67,14 @@ function watchErrors(page) {
   return errors;
 }
 
-async function openPhoto(page, file, card = 'filters') {
+async function openPhoto(page, file, card = 'quick') {
   const chooser = page.waitForEvent('filechooser');
   await page.locator(`[data-start="${card}"]`).click();
   await (await chooser).setFiles(file);
   await page.locator('#editor').waitFor({ state: 'visible', timeout: 120_000 });
   await page.waitForFunction(() => window.PXApp && PXApp.E.src && document.querySelector('#view').width > 0 && document.querySelector('#busy').hidden, null, { timeout: 120_000 });
+  // «Редактировать» сначала открывает экран быстрой правки
+  if (card === 'quick') { await page.locator('[data-act="quick-done"]').click(); await page.waitForFunction(() => PXApp.E.tab === 'filters'); }
 }
 
 // Нажать «Сохранить» и дождаться результата. Возвращает [ширина, высота] из строки результата.
