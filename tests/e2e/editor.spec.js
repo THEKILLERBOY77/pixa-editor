@@ -97,7 +97,15 @@ test('экспорт 48 Мп (8064×6048) в оригинальном разре
   await page.locator('[data-act="fcat"][data-v="cinema"]').click();
   await page.locator('[data-act="filter"][data-v="film"]').click();
   await tool(page, 'effects');
+  // свечение (общая уменьшенная копия), зеркало (пиксели из другой части кадра) и снег (частицы) — на 48 Мп
+  await page.locator('[data-act="effcat"][data-v="light"]').click();
   await page.locator('[data-act="eff"][data-v="glow"]').click();
+  await page.locator('[data-act="effnew"]').click();
+  await page.locator('[data-act="effcat"][data-v="mirror"]').click();
+  await page.locator('[data-act="eff"][data-v="mirrorL"]').click();
+  await page.locator('[data-act="effnew"]').click();
+  await page.locator('[data-act="effcat"][data-v="winter"]').click();
+  await page.locator('[data-act="eff"][data-v="snow"]').click();
   await page.locator('#t-ok').tap();
   const t0 = Date.now();
   expect(await saveAndGetSize(page)).toEqual([8064, 6048]);

@@ -170,3 +170,5 @@ input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#
 .acts{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0}
 .card i svg{display:block}
 #panel.home{height:auto;overflow:visible;padding:8px 0 4px}
+#panel.tall{height:auto;min-height:clamp(196px,30vh,240px);max-height:min(430px,54vh)}
+#ethumbs .thumb{line-height:1.2}

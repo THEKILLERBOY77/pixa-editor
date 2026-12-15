@@ -66,7 +66,7 @@
     doc: null, hist: null, draft: null, tab: 'filters', sel: null, P: null,
     fcat: 'popular', tcat: 'foryou', fprefs: { favs: [], order: null, hidden: [] }, clip: null, myT: [], thumbCache: new Map(),
     adjGroup: 'basic', adjKey: 'exposure', visTool: 'points', colTool: 'hsl', hslSel: 0, gradeZone: 'sh', curveCh: 'rgb', ptSel: -1, adjMode: null, quickSel: 'auto', lip: 0, brush: { mode: 'pen', color: '#ff3b5c', size: 0.012 }, eraseSize: 0.04, erase: [], drawLayer: null,
-    effDraft: null, view: { z: 1, x: 0, y: 0 }, cmp: false, split: null,
+    effDraft: null, effCat: 'blur', effParam: 's', effMaskOn: false, effBrush: 0.06, view: { z: 1, x: 0, y: 0 }, cmp: false, split: null,
     prefs: { quality: 'original', format: 'auto', jpegQ: 100 },
   };
   const pipe = new R.Pipeline();
@@ -138,10 +138,11 @@
     uctx.setTransform(1, 0, 0, 1, 0, 0); uctx.clearRect(0, 0, uic.width, uic.height);
     if (!E.P || E.cmp) return;
     const k = view.width / Math.max(1, view.getBoundingClientRect().width); // px холста на px экрана
-    if (E.tab === 'erase' && E.erase.length) {
-      uctx.save(); uctx.strokeStyle = uctx.fillStyle = 'rgba(255,60,90,.55)'; uctx.lineCap = uctx.lineJoin = 'round';
+    const eop = E.tab === 'effects' && E.effMaskOn ? effOp() : null, strokes = E.tab === 'erase' ? E.erase : eop && eop.mask ? eop.mask.strokes : [];
+    if (strokes.length) {
+      uctx.save(); uctx.strokeStyle = uctx.fillStyle = E.tab === 'erase' ? 'rgba(255,60,90,.55)' : eop.mask.mode === 'erase' ? 'rgba(255,60,90,.4)' : 'rgba(200,245,61,.4)'; uctx.lineCap = uctx.lineJoin = 'round';
       const long = Math.max(E.src.w, E.src.h), j = P3.jac(E.P.base, E.src.w / 2, E.src.h / 2), ks = Math.sqrt(Math.abs(j[0] * j[3] - j[1] * j[2]));
-      for (const s of E.erase) {
+      for (const s of strokes) {
         const pts = s.pts.map(([u, v]) => P3.apply(E.P.base, u * E.src.w, v * E.src.h)); uctx.lineWidth = s.w * long * ks;
         uctx.beginPath(); uctx.moveTo(pts[0][0], pts[0][1]);
         if (pts.length === 1) { uctx.arc(pts[0][0], pts[0][1], uctx.lineWidth / 2, 0, 7); uctx.fill(); } else { for (const p of pts) uctx.lineTo(p[0], p[1]); uctx.stroke(); }
@@ -213,13 +214,30 @@
     const same = lastPanelTab === E.tab, keep = same ? $$('.scroll,.segs', panel).map((s) => s.scrollLeft) : null, top = panel.scrollTop;
     const fn = E.tab && PANELS[E.tab];
     panel.innerHTML = fn ? fn() : homeGrid();
-    panel.classList.toggle('home', !E.tab);
+    panel.classList.toggle('home', !E.tab); panel.classList.toggle('tall', E.tab === 'effects');
     $('#tbar').hidden = !E.tab; $('#t-name').textContent = E.tab ? TOOL_NAME[E.tab] || '' : '';
     if (keep) { $$('.scroll,.segs', panel).forEach((s, i) => { s.scrollLeft = keep[i] || 0; }); panel.scrollTop = top; }
     lastPanelTab = E.tab;
-    if (E.tab === 'filters') drawThumbs(); if (E.tab === 'templates') drawTemplateThumbs(); if ($('#curve')) initCurve();
+    if (E.tab === 'filters') drawThumbs(); if (E.tab === 'effects') drawEffThumbs(); if (E.tab === 'templates') drawTemplateThumbs(); if ($('#curve')) initCurve();
   }
   function refreshDots() { if (['adjust', 'retouch', 'quick'].includes(E.tab)) renderPanel(); }
+
+  // Эффекты: выбранная операция стека и значения её параметров (сила 0..1, параметры — доли или целые)
+  const effOp = () => (E.effDraft ? cur().ops.find((o) => o.id === E.effDraft && o.type === 'effect') || null : null);
+  function effVal(op, rec, k) {
+    if (k === 's') return op.s == null ? 0.6 : op.s;
+    const q = rec.params.find((x) => x.id === k); let v = op.p && op.p[k];
+    if (v == null && rec.id === 'duo' && k === 'a' && op.duo != null) v = op.duo;
+    return v != null ? v : q.int ? q.def : q.def / 100;
+  }
+  function effShow(rec, k, v) { const q = k === 's' ? null : rec.params.find((x) => x.id === k); return q && q.int ? Math.round(v) : Math.round(v * 100); }
+  // «Дата в углу»: дата съёмки из EXIF, иначе сегодня — в стиле плёночных камер
+  function effDate() {
+    const t = E.src && E.src.exif && E.src.exif.DateTimeOriginal, m = t && /^(\d{4}):(\d\d):(\d\d)/.exec(t), d = new Date();
+    const [y, mo, da] = m ? [m[1], m[2], m[3]] : [String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')];
+    return `'${y.slice(2)} ${mo} ${da}`;
+  }
+  function effEdit(fn) { setDraft((dd) => { const op = E.effDraft && dd.ops.find((o) => o.id === E.effDraft); if (op) fn(op, dd); }, { fast: true }); }
 
   const PANELS = {
     quick() {
@@ -332,13 +350,33 @@
       ${op ? '<div class="pp"><button class="chip" data-act="bg-off">Вернуть исходный фон</button></div>' : ''}`;
     },
     effects() {
-      const d = cur(), eop = E.effDraft && d.ops.find((o) => o.id === E.effDraft), applied = E.doc.ops.filter((o) => o.type === 'effect');
-      const e = eop && PX.effects.get(eop.fx);
-      return `<div class="scroll">${PX.effects.list.map((x) => `<button class="chip ${eop && eop.fx === x.id ? 'on' : ''}" data-act="eff" data-v="${x.id}">${x.name}</button>`).join('')}</div>
-      <div class="pp">${e ? sl('Сила', 'effs', 0, 100, eop.s * 100) : '<p class="note">Выберите эффект. Эффекты накладываются друг на друга.</p>'}
-      ${e && e.opt === 'duo' ? `<div class="scroll" style="padding:0">${PX.effects.DUO.map((p, i) => `<button class="sw ${eop.duo === i ? 'on' : ''}" style="background:linear-gradient(135deg,${p[0]},${p[1]})" data-act="duo" data-v="${i}"></button>`).join('')}</div>` : ''}</div>
-      ${applied.length && !E.draft ? `<div class="scroll">${applied.map((o) => `<button class="chip" data-act="eff-del" data-v="${o.id}">${PX.effects.get(o.fx).name}<span class="x">✕</span></button>`).join('')}</div>` : ''}
-      ${E.draft ? pendbar() : ''}`;
+      const d = cur(), op = effOp(), rec = op && PX.effects.get(op.fx), stack = d.ops.filter((o) => o.type === 'effect');
+      const list = PX.effects.list.filter((x) => x.cat === E.effCat);
+      let h = segs(PX.effects.CATS, E.effCat, 'effcat');
+      h += `<div class="scroll" id="ethumbs">${list.map((x) => `<button class="thumb ${op && op.fx === x.id ? 'on' : ''}" data-act="eff" data-v="${x.id}"><canvas width="1" height="1" data-eid="${x.id}"></canvas>${esc(x.name)}</button>`).join('')}</div>`;
+      if (op && rec && E.effMaskOn) {
+        const m = op.mask || { mode: 'only', strokes: [] };
+        h += segs([['only', 'Только здесь'], ['erase', 'Стереть эффект']], m.mode, 'effmm')
+          + `<div class="pp">${sl('Размер кисти', 'effbr', 1, 20, E.effBrush * 100)}<p class="note">Проведите пальцем по фото. Два пальца — зум.</p></div>
+          <div class="pp acts"><button class="chip" data-act="effmask-clear">Очистить маску</button><button class="chip on" data-act="effmask-off">Готово</button></div>`;
+      } else if (op && rec) {
+        const keys = [['s', 'Сила']].concat(rec.params.map((q) => [q.id, q.n]));
+        const k = keys.some((x) => x[0] === E.effParam) ? E.effParam : 's', hasMask = !!(op.mask && op.mask.strokes.length);
+        h += `<div class="scroll">${keys.map(([id, n]) => prm(id, n, k === id, 0, 'effp', String(effShow(rec, id, effVal(op, rec, id))))).join('')}${prm('mask', 'Маска', false, hasMask ? 1 : 0, 'effmask', svg('draw', 22))}</div>`;
+        if (rec.id === 'duo' && k === 'a') {
+          const pi = effVal(op, rec, 'a'), DU = PX.effects.DUO;
+          h += `<div class="scroll">${DU.map((p, i) => `<button class="sw ${pi === i ? 'on' : ''}" style="background:linear-gradient(135deg,${p[0]},${p[1]})" data-act="effduo" data-v="${i}"></button>`).join('')}<button class="chip ${pi === DU.length ? 'on' : ''}" data-act="effduo" data-v="${DU.length}">Свои цвета</button></div>`;
+          if (pi === DU.length) { const col = op.col || ['#1b1464', '#f9d423']; h += swatches(COLORS, col[0], 'effc0') + swatches(COLORS, col[1], 'effc1'); }
+        } else {
+          const q = k === 's' ? { min: 0, max: 100 } : rec.params.find((x) => x.id === k);
+          h += `<div class="pp">${sl(keys.find((x) => x[0] === k)[1], 'effp:' + k, q.min, q.max, effShow(rec, k, effVal(op, rec, k))).replace('class="sl"', 'class="sl big"')}</div>`;
+        }
+      } else h += `<div class="pp"><p class="note">${stack.length ? 'Коснитесь эффекта в стеке, чтобы настроить его, или выберите ещё один.' : 'Выберите эффект. Эффекты складываются в стек и применяются по порядку.'}</p></div>`;
+      if (stack.length) {
+        h += `<div class="scroll">${stack.map((o, i) => { const r = PX.effects.get(o.fx); return `<button class="chip ${op && op.id === o.id ? 'on' : ''}" data-act="effsel" data-v="${o.id}">${i + 1}. ${esc(r ? r.name : o.fx)}</button>`; }).join('')}${op ? '<button class="chip" data-act="effnew">＋ Ещё</button>' : ''}</div>`;
+        if (op) h += `<div class="pp acts"><button class="chip" data-act="effmv" data-v="-1" ${stack[0].id === op.id ? 'disabled' : ''}>← Раньше</button><button class="chip" data-act="effmv" data-v="1" ${stack[stack.length - 1].id === op.id ? 'disabled' : ''}>Позже →</button><button class="chip" data-act="effdel">Удалить</button></div>`;
+      }
+      return h;
     },
     text() {
       const f = E.sel && D.findLayer(cur(), E.sel), l = f && f.layer.kind === 'text' ? f.layer : null;
@@ -393,14 +431,35 @@
     step();
   }
 
+  // Миниатюры эффектов — на самом фото (квадрат из центра), считаются по одной, кэшируются
+  function drawEffThumbs() {
+    const cvs = $$('#ethumbs canvas[data-eid]'); if (!cvs.length || !E.src) return;
+    if (E.effThumbSrc !== E.src) {
+      const sq = U.canvas(132, 132), p = E.src.proxy, m = Math.min(p.width, p.height);
+      sq.getContext('2d').drawImage(p, (p.width - m) / 2, (p.height - m) / 2, m, m, 0, 0, 132, 132);
+      E.effThumbSq = sq; E.effThumbSrc = E.src;
+    }
+    const src = E.src; let i = 0;
+    const step = () => {
+      if (E.tab !== 'effects' || E.src !== src) return;
+      const cv = cvs[i++]; if (!cv || !cv.isConnected) return;
+      const id = cv.dataset.eid, key = src.id + '|e|' + id;
+      let c = E.thumbCache.get(key);
+      if (!c) { try { c = PX.effects.runSimple(E.effThumbSq, { fx: id, s: 0.7 }, { key: src.id }); } catch (e) { console.error(id, e); c = E.effThumbSq; } E.thumbCache.set(key, c); }
+      cv.width = cv.height = 132; cv.getContext('2d').drawImage(c, 0, 0);
+      setTimeout(step, 0);
+    };
+    step();
+  }
+
   // t = null — сетка всех инструментов; иначе экран инструмента с ✕ и ✓ внизу
   function setTab(t) {
     t = t || null;
     if (E.tab === t && panel.innerHTML) return;
-    cancelDraft(); E.erase = []; E.drawLayer = null; E.effDraft = null;
+    cancelDraft(); E.erase = []; E.drawLayer = null; E.effDraft = null; E.effMaskOn = false;
     if (!['text', 'stickers'].includes(t)) E.sel = null;
     E.tab = t; E.toolStart = E.doc; E.cratioSel = 0; E.ptSel = -1; setAdjMode();
-    if (t === 'templates') for (const k of [...E.thumbCache.keys()]) if (!k.includes('|f|')) E.thumbCache.delete(k);
+    if (t === 'templates') for (const k of [...E.thumbCache.keys()]) if (!k.includes('|f|') && !k.includes('|e|')) E.thumbCache.delete(k);
     renderPanel(); render();
     if (t === 'retouch') ensureFaces();
     if (t === 'bg') ensureMask();
@@ -499,7 +558,7 @@
   /* ================= Шаблоны и копирование правок ================= */
   function recipeFromDoc(d) {
     const c = D.clone(d.color); delete c.points; // точки привязаны к конкретному фото
-    return { color: c, effects: d.ops.filter((o) => o.type === 'effect').map((o) => ({ fx: o.fx, s: o.s, duo: o.duo || 0 })), frame: D.clone(d.frame),
+    return { color: c, effects: d.ops.filter((o) => o.type === 'effect').map((o) => { const e = { fx: o.fx, s: o.s }; for (const k of ['p', 'col', 'text', 'duo']) if (o[k] != null) e[k] = D.clone(o[k]); return e; }), frame: D.clone(d.frame),
       texts: d.layers.filter((l) => l.kind === 'text' || l.kind === 'sticker').map((l) => { const o = D.clone(l); delete o.id; delete o._w; delete o._h; return o; }) };
   }
   // Применяет рецепт к документу: цвет и эффекты заменяются, рамка — если задана, тексты добавляются
@@ -655,9 +714,33 @@
       }
       case 'bg-off': { const n = D.clone(E.doc); n.ops = n.ops.filter((o) => o.type !== 'bg'); setDoc(n); return renderPanel(); }
       // эффекты
-      case 'eff': setDraft((dd) => { let op = E.effDraft && dd.ops.find((o) => o.id === E.effDraft); if (!op) { op = { id: D.uid('F'), type: 'effect', fx: v, s: 0.6, duo: 0 }; dd.ops.push(op); E.effDraft = op.id; } op.fx = v; }, { fast: true }); return renderPanel();
-      case 'duo': setDraft((dd) => { dd.ops.find((o) => o.id === E.effDraft).duo = +v; }, { fast: true }); return renderPanel();
-      case 'eff-del': { const n = D.clone(E.doc); n.ops = n.ops.filter((o) => o.id !== v); setDoc(n); return renderPanel(); }
+      case 'effcat': E.effCat = v; return renderPanel();
+      case 'eff': {
+        const rec = PX.effects.get(v); if (!rec) return;
+        setDraft((dd) => {
+          let op = E.effDraft && dd.ops.find((o) => o.id === E.effDraft);
+          if (!op) { op = { id: D.uid('F'), type: 'effect', fx: v, s: 0.6 }; dd.ops.push(op); E.effDraft = op.id; }
+          else if (op.fx !== v) { op.fx = v; delete op.p; delete op.duo; delete op.col; }
+          if (v === 'datestamp' && !op.text) op.text = effDate();
+        }, { fast: true });
+        E.effParam = 's'; renderPanel();
+        if (rec.needs === 'person' && !E.an.personMask) ensureMask().then((m) => { if (m) render(); });
+        return;
+      }
+      case 'effp': E.effParam = v; return renderPanel();
+      case 'effduo': effEdit((op) => { op.p = Object.assign({}, op.p, { a: +v }); delete op.duo; if (+v === PX.effects.DUO.length && !op.col) op.col = ['#1b1464', '#f9d423']; }); return renderPanel();
+      case 'effc0': case 'effc1': effEdit((op) => { const c = (op.col || ['#1b1464', '#f9d423']).slice(); c[b.dataset.act === 'effc0' ? 0 : 1] = v; op.col = c; }); return renderPanel();
+      case 'effmask': effEdit((op) => { if (!op.mask) op.mask = { mode: 'only', strokes: [] }; }); E.effMaskOn = true; hintOnce('effmask', 'Закрасьте, где нужен эффект. «Стереть эффект» — наоборот, убирает его там, где проведёте.'); renderPanel(); return drawUI();
+      case 'effmm': effEdit((op) => { op.mask = Object.assign({ strokes: [] }, op.mask, { mode: v }); }); return renderPanel();
+      case 'effmask-clear': effEdit((op) => { delete op.mask; }); E.effMaskOn = false; renderPanel(); return drawUI();
+      case 'effmask-off': effEdit((op) => { if (op.mask && !op.mask.strokes.length) delete op.mask; }); E.effMaskOn = false; renderPanel(); return drawUI();
+      case 'effsel': E.effDraft = v; E.effParam = 's'; E.effMaskOn = false; return renderPanel();
+      case 'effnew': E.effDraft = null; E.effMaskOn = false; return renderPanel();
+      case 'effmv': setDraft((dd) => {
+        const fx = dd.ops.filter((o) => o.type === 'effect'), i = fx.findIndex((o) => o.id === E.effDraft), j = i + +v; if (i < 0 || j < 0 || j >= fx.length) return;
+        const a = dd.ops.indexOf(fx[i]), b = dd.ops.indexOf(fx[j]); [dd.ops[a], dd.ops[b]] = [dd.ops[b], dd.ops[a]];
+      }); return renderPanel();
+      case 'effdel': setDraft((dd) => { dd.ops = dd.ops.filter((o) => o.id !== E.effDraft); }); E.effDraft = null; E.effMaskOn = false; return renderPanel();
       // текст и стикеры
       case 'add-text': {
         const [x, y] = centerSrcNorm(), l = D.newLayer('text', { x, y, size: frameRelToSrc(0.09), rot: 0, scale: 1, text: 'Текст', color: '#ffffff', font: 0, bold: true, outline: false, shadow: true, bg: false });
@@ -866,7 +949,11 @@
     else if (k === 'straight') { cropEl.classList.add('fine'); setDraft((d) => { d.geo.straighten = v; }); }
     else if (k === 'persV' || k === 'persH') setDraft((d) => { d.geo[k] = v / 100; });
     else if (kind === 'bp') setDraft((d) => { retouchOp(d).bp[key] = v / 100; }, { fast: true });
-    else if (k === 'effs') setDraft((d) => { d.ops.find((o) => o.id === E.effDraft).s = v / 100; }, { fast: true });
+    else if (kind === 'effp') {
+      effEdit((op) => { const rec = PX.effects.get(op.fx), q = key === 's' ? null : rec.params.find((x) => x.id === key); if (!q) op.s = v / 100; else { op.p = Object.assign({}, op.p, { [key]: q.int ? Math.round(v) : v / 100 }); if (rec.id === 'duo') delete op.duo; } });
+      const b = $('.prm.on i', panel); if (b) b.textContent = String(Math.round(v));
+    }
+    else if (k === 'effbr') E.effBrush = v / 100;
     else if (k === 'txt') { setDraft((d) => { const f = D.findLayer(d, E.sel); if (f) f.layer.text = t.value; }); }
     else if (k === 'tsize') setDraft((d) => { const f = D.findLayer(d, E.sel); if (f) f.layer.scale = v / 100; });
     else if (k === 'bsize') E.brush.size = v / 1000;
@@ -877,7 +964,7 @@
   // Слайдеры с пендбаром (рамка, ретушь, эффекты) применяются кнопкой; остальные — по отпусканию
   panel.addEventListener('change', (e) => {
     const k = e.target.dataset.in || ''; cropEl.classList.remove('fine');
-    if (/^(effs|fpct|frad)/.test(k) || !E.draft) return;
+    if (/^(eff|fpct|frad)/.test(k) || !E.draft) return;
     commit(); if (/^(a:|x:|q:|pt:|bp:)/.test(k)) refreshDots();
   });
   // двойной тап по слайдеру — сброс
@@ -950,7 +1037,7 @@
     if (ptrs.size === 1) {
       const now = Date.now();
       const onObj = (E.tab === 'text' || E.tab === 'stickers') && hitTest(e.clientX, e.clientY);
-      if (!onObj && now - lastTap.t < 280 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30 && !['draw', 'erase'].includes(E.tab)) { E.view = { z: 1, x: 0, y: 0 }; applyView(); lastTap.t = 0; gm = null; return; }
+      if (!onObj && now - lastTap.t < 280 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30 && !['draw', 'erase'].includes(E.tab) && !(E.tab === 'effects' && E.effMaskOn)) { E.view = { z: 1, x: 0, y: 0 }; applyView(); lastTap.t = 0; gm = null; return; }
       lastTap = { t: now, x: e.clientX, y: e.clientY };
       if (E.tab === 'adjust' && E.adjMode) { gm = adjustPointer(e); if (gm) { gm.id = e.pointerId; return; } }
       const [cx, cy] = toCanvas(e.clientX, e.clientY), [sx, sy] = canvasToSrc(cx, cy), [u, v] = srcNorm(sx, sy);
@@ -960,6 +1047,11 @@
         if (!l) { const nl = D.newLayer('drawing', { strokes: [] }); E.draft.layers.push(nl); E.drawLayer = nl.id; l = { layer: nl }; }
         const st = { pts: [[u, v]], w: frameRelToSrc(E.brush.size), color: E.brush.color, mode: E.brush.mode };
         l.layer.strokes.push(st); gm = { mode: 'stroke', st, id: e.pointerId, layer: l.layer }; compose(); return;
+      }
+      if (E.tab === 'effects' && E.effMaskOn && E.effDraft) {
+        if (!E.draft) E.draft = D.clone(E.doc);
+        const op = E.draft.ops.find((o) => o.id === E.effDraft);
+        if (op) { op.mask = op.mask || { mode: 'only', strokes: [] }; const st = { pts: [[u, v]], w: frameRelToSrc(E.effBrush) }; op.mask.strokes.push(st); gm = { mode: 'emask', st, id: e.pointerId, op }; drawUI(); return; }
       }
       if (E.tab === 'erase') { const st = { pts: [[u, v]], w: frameRelToSrc(E.eraseSize) }; E.erase.push(st); gm = { mode: 'erase', st, id: e.pointerId }; drawUI(); return; }
       if (E.tab === 'text' || E.tab === 'stickers') {
@@ -973,6 +1065,7 @@
       const [a, b] = [...ptrs.values()];
       if (gm && gm.mode === 'stroke') { gm.layer.strokes.pop(); compose(); }
       if (gm && gm.mode === 'erase') { E.erase.pop(); drawUI(); }
+      if (gm && gm.mode === 'emask') { gm.op.mask.strokes.pop(); drawUI(); }
       if (gm && (gm.mode === 'obj') && E.sel) {
         const l = D.findLayer(cur(), E.sel).layer;
         gm = { mode: 'pinchObj', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, a0: Math.atan2(b.y - a.y, b.x - a.x), s0: l.scale, r0: l.rot, changed: gm.changed };
@@ -993,7 +1086,7 @@
       gm.moved = true; return;
     }
     if (gm.mode === 'none') return;
-    if (gm.mode === 'stroke' || gm.mode === 'erase') {
+    if (gm.mode === 'stroke' || gm.mode === 'erase' || gm.mode === 'emask') {
       if (e.pointerId !== gm.id) return;
       const [cx, cy] = toCanvas(e.clientX, e.clientY), [sx, sy] = canvasToSrc(cx, cy);
       gm.st.pts.push(srcNorm(sx, sy));
@@ -1024,6 +1117,7 @@
     ptrs.delete(e.pointerId);
     if (gm && (gm.mode === 'stroke') && e.pointerId === gm.id) { gm = null; commit(); return; }
     if (gm && gm.mode === 'erase' && e.pointerId === gm.id) { gm = null; return; }
+    if (gm && gm.mode === 'emask' && e.pointerId === gm.id) { gm = null; render(); renderPanel(); return; }
     if (gm && (gm.mode === 'pt' || gm.mode === 'light' || gm.mode === 'none')) { if (E.draft) commit(); gm = null; return; }
     if (gm && (gm.mode === 'obj' || gm.mode === 'pinchObj')) {
       // жест объекта заканчивается при отпускании любого пальца — сохраняем результат в историю

@@ -21,9 +21,11 @@
 
   // ===== Растровые операции =====
   const OPS = {
+    // Эффекты — рецепты движка effects.js; доступ к остальному кадру даёт effectCtx
     effect: {
-      margin: (op, rc) => { const e = PX.effects.get(op.fx); return e ? e.margin(op.s, rc.eo) : 0; },
-      apply: (c, op, rc) => { const e = PX.effects.get(op.fx); return e ? e.fn(c, op.s, Object.assign({ duo: op.duo }, rc.eo)) : c; },
+      margin: (op, rc) => PX.effects.margin(op, rc.eo),
+      pull: (op) => PX.effects.pullsCur(op),
+      apply: (c, op, rc, P, S) => PX.effects.apply(c, op, rc.eo, P.effectCtx(op, rc, S)),
     },
     retouch: {
       margin: (op, rc) => {
@@ -58,7 +60,7 @@
   };
 
   class Pipeline {
-    constructor() { this.cache = new Map(); this.patches = new Map(); this.gl = null; this.glExport = null; this.Lcache = null; }
+    constructor() { this.cache = new Map(); this.patches = new Map(); this.levels = new Map(); this.fxCache = new Map(); this.gl = null; this.glExport = null; this.Lcache = null; }
 
     // Контекст масштаба: документ, геометрия, масштаб s относительно полного размера кадра G.
     makeS(doc, src, analysis, s, opts = {}) {
@@ -123,7 +125,8 @@
         else {
           const m = Math.ceil(def.margin(op, this.rc(rect, S)) || 0);
           const inR = G.R.clamp(G.R.expand(rect, m), S.GW, S.GH);
-          const input = this.stage(inR, k - 1, S);
+          // эффект, который сам берёт пиксели из других мест кадра, входной участок не считает
+          const input = def.pull && def.pull(op) ? null : this.stage(inR, k - 1, S);
           const rc = this.rc(inR, S); rc.kIndex = k;
           const res = def.apply(input, op, rc, this, S);
           const same = inR.x === rect.x && inR.y === rect.y && inR.w === rect.w && inR.h === rect.h;
@@ -133,6 +136,64 @@
       }
       if (key) { this.cache.set(key, out); while (this.cache.size > 10) this.cache.delete(this.cache.keys().next().value); }
       return out;
+    }
+
+    // Весь кадр после первых k операций в уменьшенном виде (длинная сторона ≤ long) — общий для всех тайлов.
+    level(S, k, long) {
+      const s = Math.min(S.sx, long / Math.max(S.info.gw, S.info.gh));
+      const S2 = Math.abs(s - S.sx) < 1e-9 ? S : this.makeS(S.doc, S.src, S.analysis, s, { full: S.full, gl: S.gl, noCrop: S.noCrop });
+      const key = S2.opsKeys[k] + '|lvl';
+      let v = this.levels.get(key);
+      if (!v) {
+        const whole = { x: 0, y: 0, w: S2.GW, h: S2.GH };
+        const c = S2 === S && S.cache ? this.stage(whole, k, S) : this.stage(whole, k, Object.assign({}, S2, { cache: false }));
+        v = { c, key, S: S2, buf: null };
+        this.levels.set(key, v); while (this.levels.size > 4) this.levels.delete(this.levels.keys().next().value);
+      }
+      if (!v.buf) v.buf = { w: v.c.width, h: v.c.height, d: U.ctx(v.c).getImageData(0, 0, v.c.width, v.c.height).data };
+      return v;
+    }
+    // Маска человека на участке rect (0..255) или null
+    personArr(rect, S) {
+      const mk = S.analysis && S.analysis.personMask; if (!mk) return null;
+      const m = U.canvas(rect.w, rect.h), mx = m.getContext('2d', { willReadFrequently: true });
+      this.drawSrc(mx, rect, S, mk); const r = PX.ai.maskArray(m); release(m); return r;
+    }
+    // Доступ эффекта к конвейеру: общая уменьшенная копия, другие места кадра, маска человека, маска-кисть
+    effectCtx(op, rc, S) {
+      const P = this, k = rc.kIndex, inR = rc.rect, LOWL = PX.effects.LOW;
+      let lowV = null; const low = () => lowV || (lowV = P.level(S, k - 1, LOWL));
+      return {
+        w: inR.w, h: inR.h, cache: P.fxCache,
+        input: () => P.stage(inR, k - 1, S),
+        lowKey: () => low().key, lowBuf: () => low().buf,
+        // r — прямоугольник кадра (px масштаба S); буфер покрывает его в масштабе f
+        region: (r) => {
+          if (S.cache) { const v = P.level(S, k - 1, 1e9); return { buf: v.buf, x: 0, y: 0, f: 1 }; } // превью: весь кадр уже в кэше
+          if (r.w * r.h <= 6e6 && Math.max(r.w, r.h) <= S.gl.maxTex) {
+            const c = P.stage(r, k - 1, S), buf = { w: c.width, h: c.height, d: U.ctx(c).getImageData(0, 0, c.width, c.height).data }; release(c);
+            return { buf, x: r.x, y: r.y, f: 1 };
+          }
+          const v = P.level(S, k - 1, Math.min(4000, S.gl.maxTex)); return { buf: v.buf, x: 0, y: 0, f: v.S.GW / S.GW };
+        },
+        person: () => P.personArr(inR, S),
+        personLow: () => { const v = low(); return P.personArr({ x: 0, y: 0, w: v.S.GW, h: v.S.GH }, v.S); },
+        mask: () => P.effMask(op, rc, S),
+      };
+    }
+    // Маска-кисть эффекта на участке: штрихи в долях исходника, мягкий край из трёх слоёв
+    effMask(op, rc, S) {
+      const st = op.mask && op.mask.strokes; if (!st || !st.length) return null;
+      const r = rc.rect, c = U.canvas(r.w, r.h), x = c.getContext('2d', { willReadFrequently: true }), long = Math.max(S.src.w, S.src.h);
+      x.lineCap = x.lineJoin = 'round'; x.globalCompositeOperation = 'lighter';
+      for (const s of st) {
+        const pts = s.pts.map(([u, v]) => rc.map(u * S.src.w, v * S.src.h)), w = s.w * long * rc.k;
+        for (const f of [1, 0.8, 0.6]) {
+          x.strokeStyle = x.fillStyle = 'rgba(255,255,255,0.34)'; x.lineWidth = w * f; x.beginPath(); x.moveTo(pts[0][0], pts[0][1]);
+          if (pts.length === 1) { x.arc(pts[0][0], pts[0][1], (w * f) / 2, 0, 7); x.fill(); } else { for (const p of pts) x.lineTo(p[0], p[1]); x.stroke(); }
+        }
+      }
+      const r2 = PX.ai.maskArray(c); release(c); return r2;
     }
 
     // Заплатка ластика: считается один раз на масштаб и переиспользуется всеми тайлами.
@@ -276,6 +337,7 @@
         return { blob, width: FW, height: FH, format: fmt };
       } finally {
         full.release(); worker.terminate(); this.patches.clear(); gl.extGlobal = false; gl.gKey = null;
+        for (const v of this.levels.values()) if (v.S.full) release(v.c); this.levels.clear(); this.fxCache.clear();
       }
     }
   }

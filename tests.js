@@ -132,6 +132,47 @@
     const a = await decode((await A.exportNow({ format: 'png', tile: 200 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
     const r = diff(a, b, 8); ok(r.over / r.n < 0.0002, `${fx}: заметных расхождений ${r.over}, макс ${r.mx}`);
   });
+  /* ===== движок эффектов ===== */
+  const fxPic = () => { const c = U.canvas(160, 120), x = c.getContext('2d'), g = x.createLinearGradient(0, 0, 160, 120); g.addColorStop(0, '#203a80'); g.addColorStop(1, '#f0b040'); x.fillStyle = g; x.fillRect(0, 0, 160, 120); x.fillStyle = '#fff'; x.fillRect(100, 20, 30, 30); x.fillStyle = '#c01830'; x.beginPath(); x.arc(50, 80, 22, 0, 7); x.fill(); return c; };
+  await test('Эффекты: ≥ 80 рецептов в 8 категориях, у каждого есть сила и 0–3 параметра', () => {
+    const L = PX.effects.list; ok(L.length >= 80, 'эффектов ' + L.length);
+    ok(new Set(L.map((e) => e.id)).size === L.length, 'id уникальны');
+    for (const [c] of PX.effects.CATS) ok(L.some((e) => e.cat === c), 'категория ' + c);
+    for (const e of L) { ok(e.params.length <= 3, e.id); ok(PX.effects.CATS.some((c) => c[0] === e.cat), e.id + ': категория'); for (const st of [...(e.low || []), ...(e.steps || [])]) ok(PX.effects.BASE[st.op], `${e.id}: нет операции ${st.op}`); for (const p of e.pull || []) ok(PX.effects.MAPS[p.map], `${e.id}: нет карты ${p.map}`); }
+    ok(PX.effects.DUO.length >= 10, 'пар дуотона ≥ 10'); ok(L.filter((e) => /^leak/.test(e.id)).length >= 10, 'засветок ≥ 10');
+  });
+  await test('Эффекты: каждый меняет картинку, сила 0 у смешиваемых — почти без изменений', () => {
+    const c = fxPic(), bad = [];
+    for (const e of PX.effects.list) { const r = PX.effects.runSimple(c, { fx: e.id, s: 0.7 }); const df = diff(c, r); if (r.width !== c.width || r.height !== c.height || (df.mean < 0.4 && df.mx < 40)) bad.push(e.id); }
+    ok(!bad.length, 'не изменили картинку: ' + bad.join(', '));
+    for (const e of PX.effects.list.filter((x) => x.mix)) { const r = PX.effects.runSimple(c, { fx: e.id, s: 0 }); ok(diff(c, r).mean < 0.6, e.id + ' при силе 0'); }
+  });
+  await test('Эффекты: старый формат (duo) и параметры читаются', () => {
+    const c = fxPic(), a = PX.effects.runSimple(c, { fx: 'duo', s: 1, duo: 3 }), b = PX.effects.runSimple(c, { fx: 'duo', s: 1, p: { a: 3 } }), d = PX.effects.runSimple(c, { fx: 'duo', s: 1, p: { a: 0 } });
+    ok(diff(a, b).mx === 0, 'duo:3 = p.a:3'); ok(diff(a, d).mean > 5, 'другая пара — другой цвет');
+    const own = PX.effects.runSimple(c, { fx: 'duo', s: 1, p: { a: PX.effects.DUO.length }, col: ['#000000', '#00ff00'] }); const q = px(own, 115, 35); ok(q[1] > 200 && q[0] < 40, 'свои цвета ' + q);
+    const k3 = PX.effects.runSimple(c, { fx: 'kaleido', s: 1, p: { a: 3 } }), k8 = PX.effects.runSimple(c, { fx: 'kaleido', s: 1, p: { a: 8 } }); ok(diff(k3, k8).mean > 2, 'сегменты калейдоскопа');
+  });
+  await test('Эффекты: маска-кисть «только здесь» и «стереть эффект»', async () => {
+    withDoc((n) => { n.geo = G.defGeo(); n.frame = { type: 'none' }; n.layers = []; n.color = { adj: {}, filter: { id: 'none', k: 1 } }; n.ops = []; });
+    const base = await decode((await A.exportNow({ format: 'png' })).blob);
+    const st = [{ pts: [[0.05, 0.5], [0.3, 0.5]], w: 0.12 }];
+    withDoc((n) => { n.ops = [{ id: 'm1', type: 'effect', fx: 'sepia', s: 1, mask: { mode: 'only', strokes: st } }]; });
+    const only = await decode((await A.exportNow({ format: 'png' })).blob);
+    withDoc((n) => { n.ops = [{ id: 'm2', type: 'effect', fx: 'sepia', s: 1, mask: { mode: 'erase', strokes: st } }]; });
+    const er = await decode((await A.exportNow({ format: 'png' })).blob);
+    const W = base.width, H = base.height, inP = [W * 0.15, H * 0.5], outP = [W * 0.8, H * 0.2], d = (a, b, p) => { const x = px(a, p[0], p[1]), y = px(b, p[0], p[1]); return Math.abs(x[0] - y[0]) + Math.abs(x[1] - y[1]) + Math.abs(x[2] - y[2]); };
+    ok(d(only, base, inP) > 20 && d(only, base, outP) < 4, `только здесь: внутри ${d(only, base, inP)}, снаружи ${d(only, base, outP)}`);
+    ok(d(er, base, inP) < 4 && d(er, base, outP) > 20, `стереть: внутри ${d(er, base, inP)}, снаружи ${d(er, base, outP)}`);
+    const a = await decode((await A.exportNow({ format: 'png', tile: 200 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
+    ok(diff(a, b, 8).over === 0, 'маска без швов на тайлах');
+  });
+  await test('Эффекты: порядок в стеке меняет результат', async () => {
+    withDoc((n) => { n.ops = [{ id: 's1', type: 'effect', fx: 'pixel', s: 0.5 }, { id: 's2', type: 'effect', fx: 'blur', s: 0.6 }]; });
+    const a = await decode((await A.exportNow({ format: 'png' })).blob);
+    withDoc((n) => { n.ops = [{ id: 's2', type: 'effect', fx: 'blur', s: 0.6 }, { id: 's1', type: 'effect', fx: 'pixel', s: 0.5 }]; });
+    const b = await decode((await A.exportNow({ format: 'png' })).blob); ok(diff(a, b).mean > 1, 'разница ' + diff(a, b).mean.toFixed(2));
+  });
   await test('Превью совпадает с экспортом (уменьшенный экспорт ≈ превью)', async () => {
     withDoc((n) => { heavy(n); n.color.adj.grain = 0; n.ops = n.ops.filter((o) => o.fx !== 'glitch' && o.fx !== 'pixel'); n.layers = []; });
     const ex = await decode((await A.exportNow({ format: 'png' })).blob), v = $('#view');
@@ -482,14 +523,24 @@
     const v = $('#view'), p = px(v, v.width / 2, v.height / 2); ok(p[0] < 120 && p[2] > 150, 'красное убрано: ' + p);
     const ex = await decode((await A.exportNow({ format: 'png' })).blob), q = px(ex, 200, 200); ok(q[0] < 120 && q[2] > 150, 'и на экспорте: ' + q);
   });
-  await test('Эффект: превью, применить, стек, удалить', async () => {
-    tab('effects'); click('[data-act="eff"][data-v="glitch"]'); ok(E.draft, 'черновик');
+  await test('Эффект: превью, применить, стек, порядок, маска, удалить', async () => {
+    tab('effects'); ok($$('#panel .sg[data-act="effcat"]').length === 8, 'категории');
+    click('[data-act="effcat"][data-v="glitch"]'); await waitFor(() => $('#ethumbs canvas').width > 1, 5000, 'миниатюры эффектов');
+    click('[data-act="eff"][data-v="glitch"]'); ok(E.draft, 'черновик');
     click('#b-save'); await sleep(50); ok(!E.draft && E.doc.ops.some((o) => o.fx === 'glitch'), 'сохранение применяет черновик');
     await waitFor(() => $('#sv-share') || /Ошибка/.test(($('#sv-info') || {}).textContent || ''), 15000, 'экспорт'); ok($('#sv-share'), $('#sv-info').textContent);
     click('#sv-close');
-    click('[data-act="eff"][data-v="sketch"]'); input('[data-in="effs"]', 30); A.applyDraft();
+    click('[data-act="effcat"][data-v="art"]'); click('[data-act="eff"][data-v="sketch"]'); input('[data-in="effp:s"]', 30);
+    ok(E.draft.ops.find((o) => o.fx === 'sketch').s === 0.3, 'сила');
+    click('[data-act="effcat"][data-v="mirror"]'); click('[data-act="eff"][data-v="kaleido"]'); ok(E.draft.ops.some((o) => o.fx === 'kaleido') && !E.draft.ops.some((o) => o.fx === 'sketch'), 'замена эффекта в выбранной ячейке');
+    click('[data-act="effp"][data-v="a"]'); input('[data-in="effp:a"]', 8); ok(E.draft.ops.find((o) => o.fx === 'kaleido').p.a === 8, 'параметр');
+    click('[data-act="effmv"][data-v="-1"]'); const fx = E.draft.ops.filter((o) => o.type === 'effect').map((o) => o.fx); ok(fx[0] === 'kaleido' && fx[1] === 'glitch', 'порядок ' + fx);
+    click('[data-act="effmask"]'); ok(E.effMaskOn && $('[data-act="effmm"][data-v="erase"]'), 'режим маски');
+    click('[data-act="effmm"][data-v="erase"]'); ptr('pointerdown', 0.3, 0.5, 9); ptr('pointermove', 0.6, 0.5, 9); ptr('pointerup', 0.6, 0.5, 9);
+    const k = E.draft.ops.find((o) => o.fx === 'kaleido'); ok(k.mask.mode === 'erase' && k.mask.strokes.length === 1 && k.mask.strokes[0].pts.length >= 2, 'штрих маски');
+    click('[data-act="effmask-off"]'); A.applyDraft();
     ok(E.doc.ops.filter((o) => o.type === 'effect').length === 2, 'два эффекта в стеке');
-    click('[data-act="eff-del"]'); ok(E.doc.ops.filter((o) => o.type === 'effect').length === 1, 'удалён');
+    click('[data-act="effsel"]'); click('[data-act="effdel"]'); A.applyDraft(); ok(E.doc.ops.filter((o) => o.type === 'effect').length === 1, 'удалён');
   });
   await test('Рамка: применить и отменить', async () => {
     tab('frame'); click('[data-act="ftype"][data-v="polaroid"]'); input('[data-in="fpct"]', 8); A.applyDraft();
