@@ -32,11 +32,13 @@
   async function pack(p) {
     const o = Object.assign({}, p);
     for (const k of BLOB_FIELDS) if (o[k] instanceof Blob) o[k] = { __blob: await o[k].arrayBuffer(), type: o[k].type };
+    if (Array.isArray(o.assets)) o.assets = await Promise.all(o.assets.map(async (a) => Object.assign({}, a, { blob: a.blob instanceof Blob ? { __blob: await a.blob.arrayBuffer(), type: a.blob.type } : a.blob })));
     return o;
   }
   function unpack(p) {
     if (!p) return p;
     for (const k of BLOB_FIELDS) if (p[k] && p[k].__blob) p[k] = new Blob([p[k].__blob], { type: p[k].type });
+    if (Array.isArray(p.assets)) for (const a of p.assets) if (a.blob && a.blob.__blob) a.blob = new Blob([a.blob.__blob], { type: a.blob.type });
     return p;
   }
   const DB = {

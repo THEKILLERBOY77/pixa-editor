@@ -64,7 +64,7 @@
     const ctx = U.ctx(U.clone(canvas));
     const id = ctx.getImageData(0, 0, w, h), d = id.data;
     if (mode === 'blur') {
-      const bl = U.blur(d, w, h, bgBlurRadius(o.unit), 4, 3, 3);
+      const bl = U.blur(d, w, h, o.r || bgBlurRadius(o.unit), 4, 3, 3);
       for (let i = 0; i < mask.length; i++) {
         const a = mask[i] / 255, o = i * 4;
         d[o] = d[o] * a + bl[o] * (1 - a); d[o + 1] = d[o + 1] * a + bl[o + 1] * (1 - a); d[o + 2] = d[o + 2] * a + bl[o + 2] * (1 - a);

@@ -35,13 +35,13 @@ test('все инструменты открываются из сетки на 
   const errors = watchErrors(page);
   const file = fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200));
   await go(page); await openPhoto(page, file);
-  await expect(page.locator('#panel .tl[data-tab]')).toHaveCount(13);
-  for (const t of ['templates', 'filters', 'adjust', 'crop', 'effects', 'text', 'draw', 'erase', 'reshape', 'frame', 'stickers']) {
+  await expect(page.locator('#panel .tl[data-tab]')).toHaveCount(16);
+  for (const t of ['templates', 'filters', 'adjust', 'crop', 'effects', 'text', 'draw', 'erase', 'reshape', 'cutout', 'bg', 'overlay', 'shapes', 'frame', 'stickers']) {
     await page.locator(`#panel .tl[data-tab="${t}"]`).tap();
     await expect(page.locator('#tbar')).toBeVisible();
     await expect(page.locator('#panel .tl')).toHaveCount(0);
     await page.locator(t.length % 2 ? '#t-ok' : '#t-no').tap();
-    await expect(page.locator('#panel .tl[data-tab]')).toHaveCount(13);
+    await expect(page.locator('#panel .tl[data-tab]')).toHaveCount(16);
   }
   // все плитки видны целиком без прокрутки, кнопки на фото не перекрывают панель
   const fit = await page.evaluate(() => { const p = document.querySelector('#panel').getBoundingClientRect(); return [...document.querySelectorAll('#panel .tl')].every((b) => { const r = b.getBoundingClientRect(); return r.top >= p.top && r.bottom <= p.bottom + 0.5 && r.height >= 44; }); });
@@ -137,6 +137,32 @@ test('экспорт 48 Мп с удалением, штампом, заплат
   const t0 = Date.now();
   expect(await saveAndGetSize(page)).toEqual([8064, 6048]);
   test.info().annotations.push({ type: 'export-48mp-remove', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
+  expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
+});
+
+test('экспорт 48 Мп с вырезкой, фоном-текстурой, наложенным фото и фигурами', async ({ page }) => {
+  test.setTimeout(300_000);
+  const file = fixture('photo-8064x6048.jpg', () => makeJpeg(8064, 6048, 90));
+  await go(page); await openPhoto(page, file);
+  await page.evaluate(async () => {
+    const A = PXApp, E = A.E, p = E.src.proxy, m = document.createElement('canvas'); m.width = p.width; m.height = p.height;
+    const x = m.getContext('2d'); x.beginPath(); x.arc(p.width / 2, p.height / 2, p.height * 0.3, 0, 7); x.fill();
+    const mask = await PXAssets.addMask(m);
+    const g = document.createElement('canvas'); g.width = 3000; g.height = 2000; const gx = g.getContext('2d'), gr = gx.createLinearGradient(0, 0, 3000, 0); gr.addColorStop(0, '#f0f'); gr.addColorStop(1, '#0ff'); gx.fillStyle = gr; gx.fillRect(0, 0, 3000, 2000);
+    const photo = await PXAssets.addPhoto(await new Promise((r) => g.toBlob(r, 'image/jpeg', 0.9)));
+    const n = PXDoc.clone(E.doc);
+    n.ops = [{ id: 'b', type: 'bg', mode: 'texture', tex: 'marbleW', mask, shadow: 0.6, outline: { color: '#ffffff', w: 0.006 } }];
+    n.layers = [
+      PXDoc.newLayer('cut', { mask, cx: 0.5, cy: 0.5, x: 0.25, y: 0.3, bw: 0.45, bh: 0.6, scale: 0.6, rot: 0.3, feather: 0.004, shift: 0 }),
+      PXDoc.newLayer('image', { asset: photo, x: 0.7, y: 0.7, w: 0.3, h: 0.2, scale: 1, rot: -0.2, blend: 'vivid-light', mask: { strokes: [{ pts: [[-0.3, 0], [0.3, 0]], w: 0.2, neg: true }] } }),
+      PXDoc.newLayer('shape', { shape: 'heart', x: 0.8, y: 0.25, w: 0.2, h: 0.2, scale: 1, rot: 0, fill: { type: 'photo', asset: photo }, stroke: { color: '#fff', w: 0.004 }, shadow: true }),
+      PXDoc.newLayer('shape', { shape: 'star', x: 0.2, y: 0.8, w: 0.15, h: 0.15, scale: 1, rot: 0, n: 5, fill: { type: 'grad', colors: ['#ff9a9e', '#fad0c4'], angle: 135 } }),
+    ];
+    A.setDoc(n); A.renderNow(false);
+  });
+  const t0 = Date.now();
+  expect(await saveAndGetSize(page)).toEqual([8064, 6048]);
+  test.info().annotations.push({ type: 'export-48mp-layers', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
   expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
 });
 

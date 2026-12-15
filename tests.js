@@ -11,6 +11,7 @@
   const ok = (c, msg) => { if (!c) throw new Error(msg || 'проверка не прошла'); };
   const near = (a, b, tol, msg) => { if (!(Math.abs(a - b) <= tol)) throw new Error(`${msg || ''} ожидалось ≈${b}, получено ${a}`); };
   async function test(name, fn) {
+    const only = new URLSearchParams(location.search).get('only'); if (only && !only.split('|').some((q) => name.includes(q))) return; // ?test&only=часть-названия — отладка одного теста
     const e0 = errors.length, t0 = performance.now(); window.__TCUR = name; window.__TRES = results;
     try { await fn(); if (errors.length > e0) throw new Error('Ошибки в консоли: ' + errors.slice(e0).join(' | ')); results.push({ name, ok: true, ms: Math.round(performance.now() - t0) }); }
     catch (e) { results.push({ name, ok: false, err: e.message || String(e) }); }
@@ -325,7 +326,7 @@
     input('[data-in="q:vivid"]', 100, true); near(E.doc.color.quick.vivid, 1, 1e-9);
     A.renderNow(false); ok(meanDiff(viewCopy(), v0) > 1, 'фото изменилось');
     click('[data-act="quick"][data-v="haze"]'); ok(!E.doc.color.quick.haze, 'выключилось');
-    click('#t-ok'); ok(E.tab === null && $('#tbar').hidden && $$('#panel [data-tab]').length === 13, 'сетка всех инструментов');
+    click('#t-ok'); ok(E.tab === null && $('#tbar').hidden && $$('#panel [data-tab]').length === 16, 'сетка всех инструментов');
   });
 
 
@@ -443,7 +444,7 @@
   });
   await test('Интерфейс: сетка 13 инструментов, вход, ✓ применяет, ✕ отменяет всё в инструменте', async () => {
     tab(null); ok(E.tab === null && $('#tbar').hidden, 'сетка');
-    const tiles = $$('#panel .tl[data-tab]'); ok(tiles.length === 13 && tiles.every((b) => b.querySelector('svg')), 'плитки со значками');
+    const tiles = $$('#panel .tl[data-tab]'); ok(tiles.length === 16 && tiles.every((b) => b.querySelector('svg')), 'плитки со значками');
     click('#panel .tl[data-tab="adjust"]'); click('[data-act="adjgrp"][data-v="basic"]'); ok(E.tab === 'adjust' && !$('#tbar').hidden && $('#t-name').textContent === 'Настройка', 'экран инструмента');
     ok($$('#panel .sg').length === 6 && $$('#panel .prm').length >= 10 && $$('#panel input[type=range]').length >= 1, 'разделы, параметры, ползунок');
     click('[data-act="adjkey"][data-v="brightness"]'); input('[data-in="a:brightness"]', 30, true); near(E.doc.color.adj.brightness, 0.3, 1e-9);
@@ -607,6 +608,141 @@
     ok(E.draft && E.draft.ops.some((o) => o.type === 'liquify' && o.strokes[0].tool === 'bloat'), 'черновик пластики'); await A.toolOk();
     ok(E.doc.ops.some((o) => o.type === 'liquify'), 'пластика применена');
   });
+  /* ===== Этап 6: вырезка, фон, наложение, фигуры ===== */
+  // синий фон с шумом и жёлтый круг (r = 150) в центре 800×600
+  const circlePic = () => { const c = U.canvas(800, 600), x = c.getContext('2d'); x.fillStyle = '#2050c0'; x.fillRect(0, 0, 800, 600); const r = U.rng(5); for (let i = 0; i < 300; i++) { x.fillStyle = `rgba(0,0,40,${r() * 0.15})`; x.fillRect(r() * 800, r() * 600, 6, 6); } x.fillStyle = '#f0c020'; x.beginPath(); x.arc(400, 300, 150, 0, 7); x.fill(); return c; };
+  const seamless = async (thr = 3) => { const a = await decode((await A.exportNow({ format: 'png', tile: 200 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob), r = diff(a, b, thr); return { a, b, r }; };
+  const yellowish = (p) => p[0] > 180 && p[1] > 140 && p[2] < 90;
+  const fakePhoto = async (c1, c2) => { const g = U.canvas(600, 400), x = g.getContext('2d'), gr = x.createLinearGradient(0, 0, 600, 0); gr.addColorStop(0, c1); gr.addColorStop(1, c2); x.fillStyle = gr; x.fillRect(0, 0, 600, 400); return new File([await pngOf(g)], 'p.png', { type: 'image/png' }); };
+  await test('Вырезка: «Быстро» выделяет объект по цвету, ✓ — новый слой, PNG только с объектом', async () => {
+    await A.openBlob(await pngOf(circlePic()), 'cutout', 'вырезка'); await settle(); click('[data-act="cuttool"][data-v="quick"]');
+    ptr('pointerdown', 0.5, 0.5, 3); ptr('pointerup', 0.5, 0.5, 3);
+    const want = Math.PI * 150 * 150 / (800 * 600); ok(Math.abs(E.cut.area - want) / want < 0.05, `площадь ${E.cut.area.toFixed(4)} ≈ ${want.toFixed(4)}`);
+    click('[data-act="cuttool"][data-v="sub"]'); input('[data-in="cutsize"]', 10); ptr('pointerdown', 0.5, 0.5, 3); ptr('pointermove', 0.52, 0.5, 3); ptr('pointerup', 0.52, 0.5, 3);
+    ok(E.cut.area < want * 0.99, 'ластик убрал часть'); click('[data-act="cut-undo"]'); ok(Math.abs(E.cut.area - want) / want < 0.05, '↶ вернул');
+    click('[data-act="cutcheck"]'); ok(E.cut.checker, 'шахматка');
+    input('[data-in="cutfe"]', 30); ok(E.cut.feather > 0, 'растушёвка');
+    click('[data-act="cut-png"]'); await waitFor(() => $('#sv-share'), 15000, 'PNG');
+    const png = await decode(E.lastExport.blob); ok(E.lastExport.format === 'png' && png.width === 800, 'PNG в полном размере');
+    ok(px(png, 10, 10)[3] === 0 && px(png, 400, 300)[3] === 255 && yellowish(px(png, 400, 300)), 'снаружи прозрачно, объект на месте'); click('#sv-close');
+    await A.toolOk(); const l = E.doc.layers.find((x) => x.kind === 'cut');
+    ok(l && PXAssets.has(l.mask) && Math.abs(l.cx - 0.5) < 0.01 && Math.abs(l.bw - 0.375) < 0.02, 'слой вырезки');
+    withDoc((n) => { const c = n.layers.find((x) => x.kind === 'cut'); c.x = 0.25; c.scale = 0.7; c.rot = 0.4; });
+    const { b, r } = await seamless(); ok(r.over === 0, `без швов: ${r.over}, макс ${r.mx}`);
+    ok(yellowish(px(b, 200, 300)) && yellowish(px(b, 400, 300)), 'копия объекта сдвинута, оригинал на месте');
+  });
+  await test('Фон: ≥20 градиентов, ≥30 текстур; цвет, градиент, текстура, фото, размытие, прозрачный — объект цел', async () => {
+    ok(PXBg.GRADS.length >= 20 && PXBg.TEX.length >= 30, `${PXBg.GRADS.length} градиентов, ${PXBg.TEX.length} текстур`);
+    let flat = 0; for (const t of PXBg.TEX) { const c = PXBg.texture(t.id, 1.33, 96), d = U.ctx(c).getImageData(0, 0, c.width, c.height).data; let mn = 255, mx = 0; for (let i = 0; i < d.length; i += 4) { mn = Math.min(mn, d[i + 1]); mx = Math.max(mx, d[i + 1]); } if (mx - mn < 6) flat++; }
+    ok(!flat, 'все текстуры с рисунком');
+    await A.openBlob(await pngOf(circlePic()), 'cutout', 'фон'); await settle(); click('[data-act="cuttool"][data-v="quick"]'); ptr('pointerdown', 0.5, 0.5, 3); ptr('pointerup', 0.5, 0.5, 3); await A.toolOk();
+    tab('bg'); ok(E.bgSub === 'cut' && $('[data-act="bgsub"][data-v="cut"]'), 'объект — вырезка');
+    E.pickPhoto = async () => fakePhoto('#ff0000', '#00ff00');
+    const modes = [['bgcolor', '#ff4d6d', 'color'], ['bggrad', '4', 'grad'], ['bgtex', 'marbleW', 'texture'], ['bgphoto', '', 'photo'], ['bgnone', '', 'transparent']];
+    for (const [act, v, mode] of modes) {
+      if (act === 'bgcolor') { click('[data-act="bgcat"][data-v="color"]'); } if (act === 'bggrad') click('[data-act="bgcat"][data-v="grad"]'); if (act === 'bgtex') click('[data-act="bgcat"][data-v="tex"]'); if (act === 'bgphoto') click('[data-act="bgcat"][data-v="photo"]'); if (act === 'bgnone') click('[data-act="bgcat"][data-v="none"]');
+      click(`[data-act="${act}"]${v ? `[data-v="${v}"]` : ''}`); await waitFor(() => { const o = E.doc.ops.find((x) => x.type === 'bg'); return o && o.mode === mode && $('#busy').hidden; }, 15000, mode);
+      if (E.doc.layers.length) withDoc((n) => { n.layers = []; }); // дальше фон считается по маске вырезки и без её слоя
+      const ex = await decode((await A.exportNow({ format: 'png' })).blob), c = px(ex, 400, 300), out = px(ex, 30, 30);
+      ok(yellowish(c), mode + ': объект цел ' + c);
+      if (mode === 'transparent') ok(out[3] === 0, 'прозрачный угол'); else ok(Math.abs(out[0] - 32) + Math.abs(out[1] - 80) + Math.abs(out[2] - 192) > 50, mode + ': фон заменён ' + out);
+    }
+    click('[data-act="bgcat"][data-v="tex"]'); click('[data-act="bgtex"][data-v="stripes"]'); await waitFor(() => $('#busy').hidden && E.doc.ops.find((x) => x.type === 'bg').tex === 'stripes', 15000, 'полоски');
+    const before = px(await decode((await A.exportNow({ format: 'png' })).blob), 400, 470);
+    withDoc((n) => { const o = n.ops.find((x) => x.type === 'bg'); o.shadow = 1; o.outline = { color: '#ff00ff', w: 0.01 }; });
+    const { b, r } = await seamless(); ok(r.over === 0, `тень и обводка без швов: ${r.over}, макс ${r.mx}`);
+    const sh = px(b, 400, 470); ok(sh[0] + sh[1] + sh[2] < before[0] + before[1] + before[2] - 40, `тень темнее: ${before} → ${sh}`);
+    const ol = px(b, 400, 300 - 150 - 3); ok(ol[0] > 200 && ol[1] < 80 && ol[2] > 200, 'обводка цветом ' + ol);
+    click('[data-act="bgcat"][data-v="blur"]'); click('[data-act="bgblur"]'); await waitFor(() => $('#busy').hidden && E.doc.ops.find((x) => x.type === 'bg').mode === 'blur', 15000, 'размытие');
+    ok(!E.doc.ops.find((x) => x.type === 'bg').shadow, 'у размытия нет тени'); ok(yellowish(px(await decode((await A.exportNow({ format: 'png' })).blob), 400, 300)), 'размытие: объект резкий');
+    A.toolNo();
+  });
+  await test('Наложение: фото-слой, 17 режимов, «Яркий свет», маска-кисть, отражение, силуэт', async () => {
+    await A.openBlob(await pngOf(circlePic()), 'overlay', 'наложение'); await settle();
+    E.pickPhoto = async () => fakePhoto('#000000', '#ffffff');
+    click('[data-act="ov-add"]'); await waitFor(() => E.doc.layers.some((l) => l.kind === 'image') && $('#busy').hidden, 10000, 'фото-слой');
+    const l = E.doc.layers.find((x) => x.kind === 'image'); ok(E.sel === l.id && PXAssets.has(l.asset), 'слой выбран');
+    ok($$('#panel [data-act="ovblend"]').length === 17, '17 режимов');
+    const base = await (async () => { const n = D.clone(E.doc); n.layers = []; A.setDoc(n); const r = await decode((await A.exportNow({ format: 'png' })).blob); A.undo(); return r; })();
+    const seen = new Set();
+    for (const [k] of [['source-over'], ['multiply'], ['screen'], ['overlay'], ['soft-light'], ['hard-light'], ['vivid-light'], ['color-dodge'], ['color-burn'], ['lighten'], ['darken'], ['difference'], ['exclusion'], ['hue'], ['saturation'], ['color'], ['luminosity']]) {
+      click(`[data-act="ovblend"][data-v="${k}"]`); const ex = await decode((await A.exportNow({ format: 'png' })).blob); seen.add(px(ex, 300, 300).slice(0, 3).join(','));
+    }
+    ok(seen.size >= 12, 'режимы дают разный результат: ' + seen.size);
+    // «Яркий свет» по формуле: основа синяя (32,80,192), слой серый s → в точке (300,300)
+    click('[data-act="ovblend"][data-v="vivid-light"]'); const ex = await decode((await A.exportNow({ format: 'png' })).blob), sx = px(ex, 300, 300), b0 = px(base, 300, 300);
+    const fl = E.doc.layers.find((x) => x.kind === 'image'), wpx = fl.w * 800, s = U.clamp((300 - (fl.x * 800 - wpx / 2)) / wpx, 0, 1) * 255;
+    const vl = (bb, ss) => { bb /= 255; ss /= 255; const r = ss <= 0.5 ? (ss === 0 ? 0 : 1 - (1 - bb) / (2 * ss)) : ss >= 1 ? 1 : bb / (2 * (1 - ss)); return U.clamp(r, 0, 1) * 255; };
+    ok(Math.abs(sx[2] - vl(b0[2], s)) < 14, `яркий свет: ${sx[2]} ≈ ${vl(b0[2], s).toFixed(0)}`);
+    let r = (await seamless()).r; ok(r.over === 0, `«Яркий свет» без швов: ${r.over}`);
+    // маска: стереть полосу — там видно основу
+    click('[data-act="ovblend"][data-v="source-over"]'); click('[data-act="ov-mask"]'); ok(E.ovMask, 'режим маски'); input('[data-in="ovbr"]', 10);
+    ptr('pointerdown', 0.35, 0.5, 4); ptr('pointermove', 0.45, 0.5, 4); ptr('pointermove', 0.55, 0.5, 4); ptr('pointerup', 0.55, 0.5, 4);
+    ok(E.doc.layers.find((x) => x.kind === 'image').mask.strokes.length === 1, 'штрих маски');
+    let m = await decode((await A.exportNow({ format: 'png' })).blob); ok(diff(m, base, 4).over > 0 && yellowish(px(m, 400, 300)), 'под стёртым — основа');
+    r = (await seamless(6)).r; ok(r.over === 0, `маска без швов: ${r.over}, макс ${r.mx}`);
+    click('[data-act="ov-mneg"][data-v="0"]'); ptr('pointerdown', 0.35, 0.5, 4); ptr('pointermove', 0.55, 0.5, 4); ptr('pointerup', 0.55, 0.5, 4);
+    m = await decode((await A.exportNow({ format: 'png' })).blob); ok(!yellowish(px(m, 400, 300)), '«Вернуть» показывает слой снова ' + px(m, 400, 300) + ' ' + JSON.stringify(E.doc.layers.find((x) => x.kind === 'image').mask.strokes.map((q) => [q.neg, q.pts.length])));
+    click('[data-act="ov-mclear"]'); click('[data-act="ov-mask"]');
+    const p0 = px(await decode((await A.exportNow({ format: 'png' })).blob), 250, 300); click('[data-act="ov-flip"]'); const p1 = px(await decode((await A.exportNow({ format: 'png' })).blob), 250, 300);
+    ok(Math.abs(p0[0] - p1[0]) > 60, `отражение: ${p0[0]} → ${p1[0]}`);
+    // «в силуэт»: синтетическая маска человека — левая половина
+    const pm = U.canvas(E.src.proxy.width, E.src.proxy.height); pm.getContext('2d').fillRect(0, 0, pm.width / 2, pm.height); E.an.personMask = pm;
+    click('[data-act="ov-clip"]'); await waitFor(() => E.doc.layers.find((x) => x.kind === 'image').clip === 'person', 5000, 'силуэт'); const c = await decode((await A.exportNow({ format: 'png' })).blob);
+    ok(E.doc.layers.find((x) => x.kind === 'image').clip === 'person' && diff(c, base, 4).over > 0 && Math.abs(px(c, 600, 300)[2] - px(base, 600, 300)[2]) < 4, 'вне силуэта слоя нет');
+    E.an.personMask = null; A.toolNo();
+  });
+  await test('Фигуры: 12 видов, заливка цветом/градиентом/фото, обводка, тень, без швов', async () => {
+    await A.openBlob(await pngOf(circlePic()), 'shapes', 'фигуры'); await settle();
+    const base = await decode((await A.exportNow({ format: 'png' })).blob);
+    ok($$('#panel [data-act="shape"]').length === 12, '12 фигур');
+    for (const [k] of PXShapes.SHAPES) {
+      E.sel = null; A.addShape(k); const l = E.doc.layers[E.doc.layers.length - 1]; ok(l.kind === 'shape' && l.shape === k, k);
+      const ex = await decode((await A.exportNow({ format: 'png' })).blob); ok(diff(ex, base, 10).over > 100, k + ' видна');
+      withDoc((n) => { n.layers = []; });
+    }
+    E.sel = null; A.addShape('star'); click('[data-act="shfill"][data-v="grad"]'); ok(E.doc.layers[0].fill.type === 'grad', 'градиент');
+    E.pickPhoto = async () => fakePhoto('#00ff00', '#00ff00'); click('[data-act="shfill"][data-v="photo"]'); await waitFor(() => E.doc.layers[0].fill.type === 'photo' && $('#busy').hidden, 10000, 'фото в фигуре');
+    const ph = px(await decode((await A.exportNow({ format: 'png' })).blob), 400, 300); ok(ph[1] > 200 && ph[0] < 60, 'фото внутри фигуры ' + ph);
+    input('[data-in="shsw"]', 20, true); ok(E.doc.layers[0].stroke && E.doc.layers[0].stroke.w > 0, 'обводка');
+    click('[data-act="shshadow"]'); ok(E.doc.layers[0].shadow, 'тень');
+    withDoc((n) => { n.layers[0].rot = 0.3; n.layers[0].scale = 1.6; n.layers[0].opacity = 0.8; });
+    const { r } = await seamless(); ok(r.over === 0, `фигура без швов: ${r.over}, макс ${r.mx}`);
+    input('[data-in="shn"]', 8, true); ok(E.doc.layers[0].n === 8, 'лучи');
+    A.toolNo();
+  });
+  await test('Пластика по слою: меняется только выбранное фото-слой, без швов', async () => {
+    const c = U.canvas(800, 600), x = c.getContext('2d'); x.fillStyle = '#2050c0'; x.fillRect(0, 0, 800, 600);
+    await A.openBlob(await pngOf(c), 'overlay', 'пластика-слоя'); await settle();
+    const g = U.canvas(600, 400), gx = g.getContext('2d'); gx.fillStyle = '#fff'; gx.fillRect(0, 0, 600, 400); gx.fillStyle = '#000'; gx.fillRect(290, 0, 20, 400);
+    E.pickPhoto = async () => new File([await pngOf(g)], 'l.png', { type: 'image/png' });
+    click('[data-act="ov-add"]'); await waitFor(() => E.doc.layers.length === 1 && $('#busy').hidden, 10000, 'слой'); await A.toolOk();
+    tab('reshape'); click('[data-act="liqtarget"][data-v="layer"]'); click('[data-act="liqtool"][data-v="warp"]'); input('[data-in="liqsize"]', 8); input('[data-in="liqk"]', 50); ok(E.liqTarget === 'layer', 'цель — слой');
+    ptr('pointerdown', 0.5, 0.5, 4); ptr('pointerup', 0.5, 0.5, 4); ok(E.sel === E.doc.layers[0].id, 'слой выбран касанием');
+    ptr('pointerdown', 0.48, 0.5, 4); for (let i = 1; i <= 8; i++) ptr('pointermove', 0.48 + i * 0.01, 0.5, 4); ptr('pointerup', 0.56, 0.5, 4);
+    ok(E.doc.layers[0].liq && E.doc.layers[0].liq.strokes.length === 1 && !E.doc.ops.some((o) => o.type === 'liquify'), 'штрих у слоя, не у фото');
+    const { b, r } = await seamless(); ok(r.over === 0, 'без швов: ' + r.over);
+    let dark = -1; for (let X = 380; X < 520; X++) if (px(b, X, 300)[0] < 60) dark = X; ok(dark > 425, 'линия на слое сдвинута: ' + dark);
+    ok(px(b, 400, 150)[0] < 60, 'вне кисти — на месте'); ok(px(b, 20, 300)[2] > 150, 'фото под слоем не тронуто');
+    click('[data-act="liq-undo"]'); ok(!E.doc.layers[0].liq.strokes.length, '↶ штрих');
+    A.toolNo();
+  });
+  await test('Проект: наложенные фото и вырезки сохраняются и восстанавливаются', async () => {
+    await A.openBlob(await pngOf(circlePic()), 'cutout', 'проект-слои'); await settle(); click('[data-act="cuttool"][data-v="quick"]'); ptr('pointerdown', 0.5, 0.5, 3); ptr('pointerup', 0.5, 0.5, 3); await A.toolOk();
+    E.pickPhoto = async () => fakePhoto('#ff00ff', '#00ffff'); tab('overlay'); click('[data-act="ov-add"]'); await waitFor(() => E.doc.layers.some((l) => l.kind === 'image') && $('#busy').hidden, 10000, 'фото');
+    withDoc((n) => { n.layers.find((x) => x.kind === 'image').opacity = 0.5; n.layers.find((x) => x.kind === 'cut').x = 0.3; });
+    const a = await decode((await A.exportNow({ format: 'png' })).blob); await A.saveProject(); const id = E.proj.id;
+    A.closeEditor(); PXAssets.clear(); await A.openProject(id); await settle();
+    ok(E.doc.layers.length === 2 && E.doc.layers.every((l) => PXAssets.has(l.asset || l.mask)), 'слои и картинки на месте');
+    const b = await decode((await A.exportNow({ format: 'png' })).blob); ok(diff(a, b, 3).over === 0, 'результат тот же');
+    try { await PXDB.deleteProject(id); } catch (e) {}
+  });
+  await test('Вырезка, Фон, Наложение, Фигуры: панели открываются', async () => {
+    for (const t of ['cutout', 'bg', 'overlay', 'shapes']) { tab(t); await settle(); ok(E.tab === t && $('#panel').innerHTML.length > 50, t); }
+    tab('cutout'); for (const m of ['quick', 'add', 'sub']) { click(`[data-act="cuttool"][data-v="${m}"]`); ok(E.cut.tool === m, m); }
+    tab('bg'); for (const c of ['color', 'grad', 'tex', 'photo', 'blur', 'none']) { click(`[data-act="bgcat"][data-v="${c}"]`); ok(E.bgCat === c, c); }
+    A.toolNo();
+  });
   await test('Удаление и Пластика: все режимы открываются', async () => {
     tab('erase');
     for (const m of ['brush', 'wand', 'spot', 'stamp', 'patch', 'mosaic']) { click(`[data-act="rmmode"][data-v="${m}"]`); ok(E.rmMode === m && $('#panel').innerHTML.length > 50, m); }
@@ -685,8 +821,8 @@
     });
     await test('Модели: маска человека, размытие и прозрачный фон', async () => {
       tab('bg'); await waitFor(() => E.an.personMask && $('#busy').hidden, 40000, 'маска');
-      click('[data-act="bg"][data-v="blur"]'); await waitFor(() => E.doc.ops.some((o) => o.type === 'bg') && $('#busy').hidden, 15000, 'фон');
-      click('[data-act="bg"][data-v="transparent"]'); await waitFor(() => E.doc.ops.some((o) => o.mode === 'transparent') && $('#busy').hidden, 15000, 'прозрачный');
+      click('[data-act="bgcat"][data-v="blur"]'); click('[data-act="bgblur"]'); await waitFor(() => E.doc.ops.some((o) => o.type === 'bg') && $('#busy').hidden, 15000, 'фон');
+      click('[data-act="bgcat"][data-v="none"]'); click('[data-act="bgnone"]'); await waitFor(() => E.doc.ops.some((o) => o.mode === 'transparent') && $('#busy').hidden, 15000, 'прозрачный');
       const p = await decode((await A.exportNow({ format: 'png' })).blob); ok(px(p, 5, 5)[3] < 20, 'угол прозрачный'); ok(px(p, p.width / 2, Math.round(p.height * 0.3))[3] > 230, 'лицо непрозрачное');
     });
   }

@@ -1,11 +1,12 @@
 // Прогоняет встроенный набор tests.js (index.html?test) внутри WebKit.
-// С переменной окружения PIXA_MODELS=1 проверяются и нейросети MediaPipe (нужен интернет).
+// С переменной окружения PIXA_MODELS=1 проверяются и нейросети MediaPipe (нужен интернет), PIXA_ONLY=текст — только тесты с этим текстом в названии.
 const { test, expect } = require('@playwright/test');
 
 test('встроенные тесты ?test проходят в WebKit', async ({ page }) => {
   test.setTimeout(300_000);
   const models = !!process.env.PIXA_MODELS;
-  await page.goto('index.html?nosw&test' + (models ? '&models' : ''));
+  const only = process.env.PIXA_ONLY; // один тест по части названия
+  await page.goto('index.html?nosw&test' + (models ? '&models' : '') + (only ? '&only=' + encodeURIComponent(only) : ''));
   try { await page.waitForFunction(() => window.__TEST__, null, { timeout: 280_000, polling: 500 }); }
   catch (e) {
     const st = await page.evaluate(() => ({ cur: window.__TCUR, done: (window.__TRES || []).map((x) => (x.ok ? 'ok ' : 'FAIL ') + x.name + (x.ok ? '' : ': ' + x.err)) }));
@@ -16,5 +17,5 @@ test('встроенные тесты ?test проходят в WebKit', async (
   test.info().annotations.push({ type: 'builtin', description: `${r.passed}/${r.results.length}` });
   console.log(`Встроенные тесты: ${r.passed}/${r.results.length}`);
   expect(fails, fails.join('\n')).toEqual([]);
-  expect(r.passed).toBeGreaterThanOrEqual(models ? 99 : 95);
+  if (!only) expect(r.passed).toBeGreaterThanOrEqual(models ? 99 : 95);
 });

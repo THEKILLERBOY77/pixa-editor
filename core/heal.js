@@ -274,19 +274,22 @@
 
   /* ===================== пластика ===================== */
   const LQ = 512;
-  let lq = null; // последнее поле (дорисовываем при продолжении штриха, а не считаем заново)
-  function liqField(op, info, src) {
-    const gw = info.gw, gh = info.gh, cell = Math.max(gw, gh) / LQ, nx = Math.ceil(gw / cell) + 1, ny = Math.ceil(gh / cell) + 1;
-    const base = `${op.id}|${gw}x${gh}|${JSON.stringify(info.F)}`, list = op.strokes || [];
-    // можно ли продолжить предыдущее поле: те же штрихи, к последнему лишь добавлены точки (или новые штрихи)
-    let ok = lq && lq.base === base && list.length >= lq.done.length;
-    if (ok) for (let i = 0; i < lq.done.length; i++) {
-      const s = list[i], d = lq.done[i];
-      if (s.tool !== d.tool || s.r !== d.r || s.k !== d.k || s.pts.length < d.n || (i < lq.done.length - 1 && s.pts.length !== d.n)) { ok = false; break; }
+  let lq = null; // последнее поле всего фото (дорисовываем при продолжении штриха, а не считаем заново)
+  const lqLayer = new Map(); // поля слоёв: id слоя → поле
+  // Поле для сетки gw×gh: продолжает prev, если штрихи лишь дополнены, иначе — новое
+  function fieldFor(prev, base, list, gw, gh) {
+    const cell = Math.max(gw, gh) / LQ, nx = Math.ceil(gw / cell) + 1, ny = Math.ceil(gh / cell) + 1;
+    let ok = prev && prev.base === base && list.length >= prev.done.length;
+    if (ok) for (let i = 0; i < prev.done.length; i++) {
+      const s = list[i], d = prev.done[i];
+      if (s.tool !== d.tool || s.r !== d.r || s.k !== d.k || s.pts.length < d.n || (i < prev.done.length - 1 && s.pts.length !== d.n)) { ok = false; break; }
       const p = s.pts[d.n - 1]; if (p[0] !== d.last[0] || p[1] !== d.last[1]) { ok = false; break; }
     }
-    if (!ok) lq = { base, cell, nx, ny, dx: new Float32Array(nx * ny), dy: new Float32Array(nx * ny), done: [], max: 0 };
-    const F = lq, long = Math.max(src.w, src.h), sA = M.scale(info.A);
+    return ok ? prev : { base, cell, nx, ny, dx: new Float32Array(nx * ny), dy: new Float32Array(nx * ny), done: [], max: 0 };
+  }
+  // Штампы инструментов по штрихам. map(точка) → px сетки, rpx(штрих) → радиус в px сетки.
+  function runStrokes(F, list, map, rpx) {
+    const { cell, nx, ny } = F;
     const sample = (x, y) => {
       const gx = Math.min(nx - 1.001, Math.max(0, x / cell)), gy = Math.min(ny - 1.001, Math.max(0, y / cell)), x0 = gx | 0, y0 = gy | 0, fx = gx - x0, fy = gy - y0, i = y0 * nx + x0;
       return [(F.dx[i] * (1 - fx) + F.dx[i + 1] * fx) * (1 - fy) + (F.dx[i + nx] * (1 - fx) + F.dx[i + nx + 1] * fx) * fy,
@@ -307,10 +310,10 @@
       for (let q = 0; q < upd.length; q += 3) { F.dx[upd[q]] = upd[q + 1]; F.dy[upd[q]] = upd[q + 2]; }
     }
     for (let si = 0; si < list.length; si++) {
-      const s = list[si], r = Math.max(cell * 1.5, s.r * long * sA), step = Math.max(cell * 0.5, r * 0.12), k = s.k == null ? 0.5 : s.k;
+      const s = list[si], r = Math.max(cell * 1.5, rpx(s)), step = Math.max(cell * 0.5, r * 0.12), k = s.k == null ? 0.5 : s.k;
       let d = F.done[si]; if (!d) { d = F.done[si] = { tool: s.tool, r: s.r, k: s.k, n: 0, last: null, pos: null }; }
       for (let pi = d.n; pi < s.pts.length; pi++) {
-        const [x, y] = P3.apply(info.F, s.pts[pi][0] * src.w, s.pts[pi][1] * src.h);
+        const [x, y] = map(s.pts[pi]);
         if (!d.pos) { d.pos = [x, y]; if (s.tool !== 'warp') stamp(s.tool, x, y, r, k, 0, 0); }
         else {
           // штампы через равный шаг от последнего штампа; остаток пути достанется следующей точке
@@ -325,6 +328,43 @@
     }
     let mx = 0; for (let i = 0; i < F.dx.length; i++) { const v = Math.abs(F.dx[i]) + Math.abs(F.dy[i]); if (v > mx) mx = v; }
     F.max = mx; return F;
+  }
+  function liqField(op, info, src) {
+    const list = op.strokes || [], long = Math.max(src.w, src.h), sA = M.scale(info.A);
+    lq = fieldFor(lq, `${op.id}|${info.gw}x${info.gh}|${JSON.stringify(info.F)}`, list, info.gw, info.gh);
+    return runStrokes(lq, list, (p) => P3.apply(info.F, p[0] * src.w, p[1] * src.h), (s) => s.r * long * sA);
+  }
+  // Пластика слоя: сетка в локальных px слоя W×H (масштаб 1); точки — доли размера (−0.5..0.5), r — доля ширины
+  function liqFieldLayer(l, W, H) {
+    const list = (l.liq && l.liq.strokes) || [], F = fieldFor(lqLayer.get(l.id), `${l.id}|${W}x${H}`, list, W, H);
+    lqLayer.set(l.id, F); if (lqLayer.size > 8) lqLayer.delete(lqLayer.keys().next().value);
+    return runStrokes(F, list, (p) => [(p[0] + 0.5) * W, (p[1] + 0.5) * H], (s) => s.r * W);
+  }
+  // Деформирует картинку слоя (она покрывает локальный прямоугольник W×H) полем F
+  function warpImage(img, F, W, H) {
+    const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height, inp = bufOf(img), out = U.canvas(iw, ih), ox = out.getContext('2d'), id = ox.createImageData(iw, ih), od = id.data;
+    const kx = W / iw, ky = H / ih, { cell, nx, ny } = F, smp = [0, 0, 0];
+    for (let y = 0; y < ih; y++) {
+      const Y = (y + 0.5) * ky, gy = Math.min(ny - 1.001, Math.max(0, Y / cell)), y0 = gy | 0, fy = gy - y0;
+      for (let x = 0; x < iw; x++) {
+        const X = (x + 0.5) * kx, gx = Math.min(nx - 1.001, Math.max(0, X / cell)), x0 = gx | 0, fx = gx - x0, i = y0 * nx + x0;
+        const ddx = (F.dx[i] * (1 - fx) + F.dx[i + 1] * fx) * (1 - fy) + (F.dx[i + nx] * (1 - fx) + F.dx[i + nx + 1] * fx) * fy;
+        const ddy = (F.dy[i] * (1 - fx) + F.dy[i + 1] * fx) * (1 - fy) + (F.dy[i + nx] * (1 - fx) + F.dy[i + nx + 1] * fx) * fy;
+        const sx = (X + ddx) / kx - 0.5, sy = (Y + ddy) / ky - 0.5, o = (y * iw + x) * 4;
+        if (sx < -0.5 || sy < -0.5 || sx > iw - 0.5 || sy > ih - 0.5) { od[o + 3] = 0; continue; }
+        bilA(inp, sx, sy, smp, od, o);
+      }
+    }
+    ox.putImageData(id, 0, 0); return out;
+  }
+  // билинейная выборка с альфой (премультиплицированно, чтобы прозрачный край не темнел)
+  function bilA(b, x, y, out, od, o) {
+    const W = b.w - 1, H = b.h - 1; x = x < 0 ? 0 : x > W ? W : x; y = y < 0 ? 0 : y > H ? H : y;
+    const x0 = x | 0, y0 = y | 0, x1 = x0 < W ? x0 + 1 : W, y1 = y0 < H ? y0 + 1 : H, fx = x - x0, fy = y - y0, d = b.d;
+    const p = [(y0 * b.w + x0) * 4, (y0 * b.w + x1) * 4, (y1 * b.w + x0) * 4, (y1 * b.w + x1) * 4], w = [(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy];
+    let r = 0, g = 0, bb = 0, a = 0;
+    for (let k = 0; k < 4; k++) { const al = d[p[k] + 3] * w[k]; r += d[p[k]] * al; g += d[p[k] + 1] * al; bb += d[p[k] + 2] * al; a += al; }
+    if (a > 0) { od[o] = r / a; od[o + 1] = g / a; od[o + 2] = bb / a; } od[o + 3] = a;
   }
   function applyLiquify(c, op, rc, S) {
     const F = liqField(op, S.info, S.src); if (!F.max) return c;
@@ -351,5 +391,5 @@
       apply: (c, op, rc, P, S) => applyLiquify(c, op, rc, S),
     },
   });
-  root.PXHeal = { liqField, flood };
+  root.PXHeal = { liqField, liqFieldLayer, warpImage, flood };
 })(typeof self !== 'undefined' ? self : globalThis);

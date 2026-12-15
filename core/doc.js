@@ -3,7 +3,7 @@
 //   color   — настройки и фильтр (шейдер)
 //   ops     — стек растровых операций по порядку: effect, retouch, bg, erase
 //   frame   — рамка
-//   layers  — слои над фото (снизу вверх): text, sticker, drawing, group
+//   layers  — слои над фото (снизу вверх): text, sticker, drawing, group, image (фото), cut (вырезка), shape (фигура)
 // Координаты слоёв и масок — доли ориентированного исходника (0..1), размеры — доли его длинной стороны.
 (function (root) {
   'use strict';
@@ -23,7 +23,7 @@
   function findLayer(d, id) { let r = null; walk(d.layers, (l, p) => { if (l.id === id) r = { layer: l, parent: p }; }); return r; }
   const siblings = (d, parent) => (parent ? parent.children : d.layers);
 
-  const LAYER_NAMES = { text: 'Текст', sticker: 'Стикер', drawing: 'Рисунок', group: 'Объединённый' };
+  const LAYER_NAMES = { text: 'Текст', sticker: 'Стикер', drawing: 'Рисунок', group: 'Объединённый', image: 'Фото', cut: 'Вырезка', shape: 'Фигура' };
   function layerName(l) { if (l.name) return l.name; if (l.kind === 'text') return 'Текст: ' + (l.text || '').split('\n')[0].slice(0, 18); if (l.kind === 'sticker') return 'Стикер ' + l.emoji; return LAYER_NAMES[l.kind] || 'Слой'; }
   function newLayer(kind, data) { return Object.assign({ id: uid('L'), kind, visible: true, locked: false, opacity: 1, blend: 'source-over' }, data); }
 
