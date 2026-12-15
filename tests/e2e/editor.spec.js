@@ -9,6 +9,7 @@ test('открыть фото, фильтр, настройка, сохрани�
   const errors = watchErrors(page);
   const file = fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200));
   await go(page); await openPhoto(page, file);
+  await page.locator('[data-act="fcat"][data-v="cinema"]').click();
   await page.locator('[data-act="filter"][data-v="film"]').click();
   await page.locator('[data-tab="adjust"]').click();
   await page.locator('[data-act="autoenh"]').click();
@@ -43,6 +44,7 @@ test('все вкладки открываются на тач-устройст�
 test('проект сохраняется и полностью восстанавливается после перезапуска', async ({ page }) => {
   const file = fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200));
   await go(page); await openPhoto(page, file);
+  await page.locator('[data-act="fcat"][data-v="dark"]').click();
   await page.locator('[data-act="filter"][data-v="noir"]').click();
   await page.locator('[data-tab="text"]').tap();
   await page.locator('[data-act="add-text"]').click();
@@ -81,6 +83,7 @@ test('экспорт 48 Мп (8064×6048) в оригинальном разре
   test.setTimeout(300_000);
   const file = fixture('photo-8064x6048.jpg', () => makeJpeg(8064, 6048, 90));
   await go(page); await openPhoto(page, file);
+  await page.locator('[data-act="fcat"][data-v="cinema"]').click();
   await page.locator('[data-act="filter"][data-v="film"]').click();
   await page.locator('[data-tab="effects"]').tap();
   await page.locator('[data-act="eff"][data-v="glow"]').click();
@@ -115,4 +118,30 @@ test('экспорт 48 Мп со всеми тяжёлыми настройка
   expect(await saveAndGetSize(page)).toEqual([8064, 8064]);
   test.info().annotations.push({ type: 'export-48mp-heavy', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
   expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
+});
+
+test('импорт .cube через выбор файла сохраняется после перезапуска; шаблон применяется', async ({ page }) => {
+  const fs = require('fs'), path = require('path');
+  const cubeFile = fixture('cool-test.cube', () => { let t = 'TITLE "Холодный файл"\nLUT_3D_SIZE 17\n'; for (let b = 0; b < 17; b++) for (let g = 0; g < 17; g++) for (let r = 0; r < 17; r++) t += `${(r / 16 * 0.85).toFixed(4)} ${(g / 16).toFixed(4)} ${Math.min(1, b / 16 * 1.2).toFixed(4)}\n`; return Buffer.from(t); });
+  const file = fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200));
+  await go(page); await openPhoto(page, file);
+  await page.locator('[data-act="fcat"][data-v="mine"]').click();
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator('[data-act="cube-import"]').click();
+  await (await chooser).setFiles(cubeFile);
+  await page.waitForFunction(() => PXApp.E.doc.color.filter.id.startsWith('cube:'));
+  await page.waitForTimeout(3200); // автосохранение
+  await page.reload();
+  await page.waitForFunction(() => window.PXFilters && [...PXFilters.user.values()].some((l) => l.name === 'Холодный файл'), null, { timeout: 15_000 });
+  // открытый проект восстанавливается с этим LUT
+  await page.locator('.proj').first().click();
+  await page.waitForFunction(() => PXApp.E.src && PXApp.E.doc.color.filter.id.startsWith('cube:'));
+  expect(await saveAndGetSize(page)).toEqual([1600, 1200]);
+  await page.locator('#sv-close').click();
+  await page.locator('[data-tab="templates"]').tap();
+  await page.locator('[data-act="tcat"][data-v="holiday"]').click();
+  await page.locator('[data-act="tpl"][data-v="t-newyear"]').click();
+  await page.waitForFunction(() => PXApp.E.doc.frame.type === 'polaroid' && PXApp.E.doc.layers.some((l) => l.text === 'С Новым годом!'));
+  const [w, h] = await saveAndGetSize(page);
+  expect([w, h]).toEqual([1600 + 2 * 48, 1200 + 5 * 48]); // полароид: поля 4 % меньшей стороны, снизу ×4
 });

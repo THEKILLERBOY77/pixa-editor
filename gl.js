@@ -39,7 +39,12 @@ void main(){vec2 p=vec2(gl_FragCoord.x,uOut.y-gl_FragCoord.y);vec3 q=uGi*vec3(p,
   vec4 c=texture2D(tex,vec2(ip.x/uImg.x,1.-ip.y/uImg.y));gl_FragColor=vec4(c.rgb*c.a,c.a);}`;
 
   const FS_FINAL = COMMON + `
-uniform sampler2D tex,texB1,texB2,texL,texLB,texGlow,texHal,texRay,texCurve;
+uniform sampler2D tex,texB1,texB2,texL,texLB,texGlow,texHal,texRay,texCurve,texLUT;
+uniform float uLutK,uLutN;
+// 3D LUT: атлас (N*N)×N, срез по синему; билинейно внутри среза + линейно между срезами = трилинейно
+vec3 lut3d(vec3 c){float n=uLutN;vec3 s=clamp(c,0.,1.)*(n-1.);float z0=floor(s.b),z1=min(z0+1.,n-1.),fz=s.b-z0;
+  vec2 a=vec2((z0*n+s.r+.5)/(n*n),(s.g+.5)/n),b=vec2((z1*n+s.r+.5)/(n*n),(s.g+.5)/n);
+  return mix(texture2D(texLUT,a).rgb,texture2D(texLUT,b).rgb,fz);}
 uniform vec4 uO,uI,uT,uFrame;
 uniform vec3 uFill2;uniform vec2 uFF;
 uniform float uS,uLong,uSharpR,uHd,uRad,uFill,uFillAng;
@@ -80,6 +85,7 @@ void main(){
   if(refine!=0.){vec3 d=c-b1;c+=d*refine*1.3*smoothstep(.006,.03,length(d));}
   if(sharpen>0.){c+=clamp((c-b1)*sharpen*2.2,-.15,.15);}
   if(uHd>0.){c+=clamp((c-b1)*uHd,-.08,.08);}
+  if(uLutK>0.){c=clamp(c,0.,1.);c=mix(c,lut3d(c),uLutK);} // фильтр — до настроек: настройки действуют поверх
   vec2 g=gUV(ip);
   vec4 lb=texture2D(texLB,g);
   float l=lum(c);
@@ -187,7 +193,8 @@ void main(){
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
       this.T = {}; this.fb = gl.createFramebuffer(); this.gKey = null;
-      for (const k of ['src', 'b1', 'b2', 'tmp', 'L', 'LB', 'glow', 'hal', 'ray', 'gtmp', 'curve', 'one', 'warp']) this.T[k] = this.newTex();
+      for (const k of ['src', 'b1', 'b2', 'tmp', 'L', 'LB', 'glow', 'hal', 'ray', 'gtmp', 'curve', 'one', 'warp', 'lut']) this.T[k] = this.newTex();
+      this.lutKey = null; this.lutOn = 0;
       this.upload('one', null, 1, 1, new Uint8Array([0, 0, 0, 255]));
       this.T.curve.w = 0;
     }
@@ -237,6 +244,12 @@ void main(){
         gl.uniform2f(this.u(pr, 'uSize'), w, h); gl.uniform2f(this.u(pr, 'uSrc'), p.ray.x, 1 - p.ray.y); gl.uniform1f(this.u(pr, 'uLen'), 0.25 + p.ray.len * 0.7); this.draw();
       } else this.alloc('ray', 1, 1);
     }
+    // 3D LUT фильтра: Uint8Array атласа (N*N × N × 4) или null
+    setLUT(data, key) {
+      if (!data) { this.lutOn = 0; return; }
+      if (key !== this.lutKey || !key) { this.upload('lut', null, PXFilters.N * PXFilters.N, PXFilters.N, data); this.lutKey = key; }
+      this.lutOn = 1;
+    }
     setCurve(lut) { // lut: Uint8Array(256*4) или null
       if (!lut) { this.curveOn = 0; return; }
       const key = lut.join(','); if (key === this.curveKey) { this.curveOn = 1; return; }
@@ -258,14 +271,14 @@ void main(){
       const pr = this.P.fin; gl.useProgram(pr);
       this.target(null, v.O.w, v.O.h);
       const T = this.T;
-      [['tex', T.src], ['texB1', T.b1], ['texB2', T.b2], ['texL', T.L], ['texLB', T.LB], ['texGlow', T.glow], ['texHal', T.hal], ['texRay', T.ray], ['texCurve', this.curveOn ? T.curve : T.one]].forEach(([n, t], i) => this.bindTex(pr, i, n, t));
+      [['tex', T.src], ['texB1', T.b1], ['texB2', T.b2], ['texL', T.L], ['texLB', T.LB], ['texGlow', T.glow], ['texHal', T.hal], ['texRay', T.ray], ['texCurve', this.curveOn ? T.curve : T.one], ['texLUT', this.lutOn ? T.lut : T.one]].forEach(([n, t], i) => this.bindTex(pr, i, n, t));
       const U4 = (n, a, b, c, d) => gl.uniform4f(this.u(pr, n), a, b, c, d), U1 = (n, a) => gl.uniform1f(this.u(pr, n), a);
       U4('uO', v.O.x, v.O.y, v.O.w, v.O.h); U4('uI', v.I.x, v.I.y, v.I.w, v.I.h); U4('uT', v.T.x, v.T.y, v.T.w, v.T.h);
       const f = v.frame || [0, 0, 0, 0], f2 = v.frame2 || [0, 0, 0];
       U4('uFrame', f[0], f[1], f[2], f[3]); gl.uniform3f(this.u(pr, 'uFill2'), f2[0], f2[1], f2[2]); gl.uniform2f(this.u(pr, 'uFF'), v.FW || v.O.w, v.FH || v.O.h);
       U1('uS', v.s); U1('uLong', v.long); U1('uSharpR', rr.b1); U1('uHd', v.hd || 0); U1('uRad', v.radius || 0); U1('uFill', v.fill || 0); U1('uFillAng', v.fillAng || 0);
       for (const k of SHADER_FLOATS) U1(k, p[k] || 0);
-      U1('blurOn', rr.b2 ? 1 : 0); U1('uCurveOn', this.curveOn || 0);
+      U1('blurOn', rr.b2 ? 1 : 0); U1('uCurveOn', this.curveOn || 0); U1('uLutN', PXFilters.N); U1('uLutK', this.lutOn ? p.lutK || 0 : 0);
       const v3 = (n, a) => gl.uniform3f(this.u(pr, n), a[0], a[1], a[2]);
       v3('shTint', p.shTint || [0, 0, 0]); v3('hiTint', p.hiTint || [0, 0, 0]); v3('uAir', p.air || [0.85, 0.85, 0.85]);
       gl.uniform3fv(this.u(pr, 'uHsl[0]'), new Float32Array(p.hsl || 24));
@@ -301,26 +314,7 @@ void main(){
     }
   }
 
-  // ===== Фильтры (пресеты параметров; LUT — этап 3) =====
-  const FILTERS = [
-    { id: 'none', name: 'Оригинал', p: {} },
-    { id: 'vivid', name: 'Яркий', p: { contrast: .12, saturation: .3, vibrance: .2 } },
-    { id: 'portrait', name: 'Портрет', p: { warmth: .12, saturation: .08, contrast: .06, brightness: .05, highlights: -.1 } },
-    { id: 'warm', name: 'Тёплый', p: { warmth: .35, saturation: .1, contrast: .05 } },
-    { id: 'cool', name: 'Холодный', p: { warmth: -.3, tint: -.05, contrast: .05 } },
-    { id: 'film', name: 'Кино', p: { contrast: .15, saturation: -.1, fade: .3, splitAmt: 1, shTint: [-.03, .03, .06], hiTint: [.07, .03, -.04] } },
-    { id: 'vintage', name: 'Винтаж', p: { fade: .5, warmth: .25, saturation: -.2, grain: .3, vignette: .3 } },
-    { id: 'golden', name: 'Золотой час', p: { warmth: .5, exposure: .1, saturation: .2, highlights: -.1 } },
-    { id: 'pastel', name: 'Пастель', p: { fade: .35, saturation: -.1, brightness: .1, exposure: .1 } },
-    { id: 'dream', name: 'Мечта', p: { fade: .3, exposure: .15, saturation: .15, tint: .15, highlights: -.1 } },
-    { id: 'food', name: 'Еда', p: { saturation: .3, warmth: .15, contrast: .12, sharpen: .3 } },
-    { id: 'city', name: 'Город', p: { contrast: .25, saturation: -.15, warmth: -.1, sharpen: .3 } },
-    { id: 'drama', name: 'Драма', p: { contrast: .35, saturation: .15, vignette: .3, shadows: -.15, sharpen: .4 } },
-    { id: 'bw', name: 'Ч/Б', p: { saturation: -1, contrast: .15 } },
-    { id: 'noir', name: 'Нуар', p: { saturation: -1, contrast: .4, vignette: .5, shadows: -.2 } },
-    { id: 'neon', name: 'Неон', p: { contrast: .2, saturation: .4, splitAmt: 1, shTint: [.08, -.02, .1], hiTint: [-.02, .08, .06] } },
-  ];
-
+  // Фильтры — 3D LUT из content/filters.js (PXFilters)
   const hex2f = (h) => { const n = parseInt(h.replace('#', ''), 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
 
   // Кривые: монотонный кубический сплайн по точкам [[x,y],...] (0..1) → таблица 256
@@ -352,8 +346,11 @@ void main(){
   // Итоговые параметры для шейдера из doc.color. info — геометрия (для точек выборочной коррекции).
   function colorParams(color, info, src) {
     color = color || {};
-    const adj = color.adj || {}, f = FILTERS.find((x) => x.id === (color.filter && color.filter.id)), k = color.filter ? color.filter.k : 1, out = {};
-    for (const key of KEYS) out[key] = (adj[key] || 0) + (f && f.p[key] != null ? f.p[key] * k : 0);
+    const adj = color.adj || {}, fid = color.filter && color.filter.id, f = fid && fid !== 'none' ? PXFilters.get(fid) : null, k = color.filter ? color.filter.k : 1, out = {};
+    for (const key of KEYS) out[key] = adj[key] || 0;
+    // фильтр: LUT + «добавки» (зерно, виньетка, выцветание), всё масштабируется силой
+    out.lutId = f ? fid : null; out.lutK = f ? k : 0;
+    if (f) { out.grain += f.extras.grain * k; out.vignette += f.extras.vignette * k; out.fade += f.extras.fade * k; }
     // умная коррекция — добавки к параметрам
     const sm = color.smart; if (sm && sm.d) for (const key in sm.d) out[key] = (out[key] || 0) + sm.d[key] * (sm.k == null ? 1 : sm.k);
     // быстрая правка (экран после выбора фото)
@@ -365,8 +362,7 @@ void main(){
     // «Свежесть» и «Выцветшая плёнка» раскладываются в базовые ручки
     const fr = out.fresh || 0; if (fr) { out.warmth -= 0.12 * fr; out.exposure += 0.06 * fr; out.vibrance += 0.25 * fr; out.shadows += 0.12 * fr; out.contrast -= 0.05 * fr; }
     const ff = out.fadedFilm || 0; if (ff > 0) { out.fade += 0.45 * ff; out.highlights -= 0.2 * ff; out.saturation -= 0.18 * ff; out.grain += 0.15 * ff; out.splitAmt += ff; }
-    out.shTint = (f && f.p.shTint) || (ff > 0 ? [-0.02, 0.02, 0.05] : null); out.hiTint = (f && f.p.hiTint) || (ff > 0 ? [0.06, 0.03, -0.03] : null);
-    if (ff > 0 && f && f.p.splitAmt) out.splitAmt = Math.max(out.splitAmt, 1);
+    out.shTint = ff > 0 ? [-0.02, 0.02, 0.05] : null; out.hiTint = ff > 0 ? [0.06, 0.03, -0.03] : null;
     // HSL
     const hsl = new Float32Array(24); HSL_KEYS.forEach((key, i) => { const v = (color.hsl && color.hsl[key]) || [0, 0, 0]; hsl.set(v, i * 3); }); out.hsl = hsl;
     // цветокоррекция
@@ -390,5 +386,5 @@ void main(){
   }
 
   window.PX = window.PX || {};
-  PX.GL = { Engine, Renderer: Engine, FILTERS, KEYS, HSL_KEYS, colorParams, hex2f, curveTable, curveLUT, radii };
+  PX.GL = { Engine, Renderer: Engine, get FILTERS() { return PXFilters.LIST; }, KEYS, HSL_KEYS, colorParams, hex2f, curveTable, curveLUT, radii };
 })();

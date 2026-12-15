@@ -1,7 +1,7 @@
 // IndexedDB: проекты (исходник + документ + история + анализ), настройки.
 (function (root) {
   'use strict';
-  const NAME = 'pixa', VER = 1;
+  const NAME = 'pixa', VER = 2;
   let dbp = null;
   function open() {
     if (dbp) return dbp;
@@ -11,6 +11,8 @@
         const db = r.result;
         if (!db.objectStoreNames.contains('projects')) db.createObjectStore('projects', { keyPath: 'id' }).createIndex('modified', 'modified');
         if (!db.objectStoreNames.contains('prefs')) db.createObjectStore('prefs');
+        if (!db.objectStoreNames.contains('luts')) db.createObjectStore('luts', { keyPath: 'id' });          // свои .cube
+        if (!db.objectStoreNames.contains('templates')) db.createObjectStore('templates', { keyPath: 'id' }); // «Мои шаблоны»
       };
       r.onsuccess = () => res(r.result);
       r.onerror = () => rej(r.error);
@@ -46,6 +48,12 @@
       const all = await tx('projects', 'readonly', (s) => s.getAll());
       return (all || []).map((p) => unpack({ id: p.id, name: p.name, created: p.created, modified: p.modified, thumb: p.thumb, w: p.w, h: p.h })).sort((a, b) => b.modified - a.modified);
     },
+    putLut: (l) => tx('luts', 'readwrite', (s) => s.put(l)),
+    listLuts: async () => (await tx('luts', 'readonly', (s) => s.getAll())) || [],
+    deleteLut: (id) => tx('luts', 'readwrite', (s) => s.delete(id)),
+    putTemplate: async (t) => { const o = await pack(t); return tx('templates', 'readwrite', (s) => s.put(o)); },
+    listTemplates: async () => ((await tx('templates', 'readonly', (s) => s.getAll())) || []).map(unpack).sort((a, b) => b.created - a.created),
+    deleteTemplate: (id) => tx('templates', 'readwrite', (s) => s.delete(id)),
     getPref: (k) => tx('prefs', 'readonly', (s) => s.get(k)),
     setPref: (k, v) => tx('prefs', 'readwrite', (s) => s.put(v, k)),
     async persist() { try { if (navigator.storage && navigator.storage.persist) return await navigator.storage.persist(); } catch (e) {} return false; },

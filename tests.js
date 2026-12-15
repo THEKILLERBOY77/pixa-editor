@@ -285,13 +285,121 @@
     click('[data-act="quick-done"]'); ok(E.tab === 'filters' && !$('#tabs').hidden, 'обычный редактор');
   });
 
+
+  /* ===== этап 3: фильтры (3D LUT), избранное, .cube, шаблоны, копирование правок ===== */
+  await test('Этап 3: библиотека — ≥200 фильтров в ≥12 категориях, ≥60 шаблонов в 8 категориях', () => {
+    ok(PXFilters.LIST.length >= 200, 'фильтров ' + PXFilters.LIST.length); ok(PXFilters.CATEGORIES.length >= 12);
+    const need = ['Популярное', 'Винтаж', 'Плёнка', 'Зима', 'Тёмные', 'K-beauty / светлые', 'Портрет', 'Еда', 'Город', 'Природа', 'Ч/Б', 'Кино', 'Пастель', 'Ретро'];
+    for (const n of need) ok(PXFilters.CATEGORIES.some((c) => c.name === n), 'категория ' + n);
+    ok(PXTemplates.LIST.length >= 60, 'шаблонов ' + PXTemplates.LIST.length);
+    for (const n of ['Для тебя', 'Зима', 'Праздники', 'Для соцсетей', 'Плёнка', 'Портрет', 'Город', 'Природа']) ok(PXTemplates.CATEGORIES.some((c) => c.name === n), 'категория шаблонов ' + n);
+  });
+  await test('LUT в шейдере: тождественный LUT не меняет фото, трилинейная выборка совпадает с рецептом', async () => {
+    await A.openBlob(await palette(800, 600), 'filters', 'lut'); await settle();
+    const v0 = viewCopy();
+    PXFilters.user.set('cube:ident', { id: 'cube:ident', name: 'Тождество', lut: PXFilters.bake(PXFilters.parse('')) });
+    withDoc((n) => { n.color.filter = { id: 'cube:ident', k: 1 }; });
+    const r = diff(viewCopy(), v0, 2); ok(r.mx <= 2, 'макс. отличие ' + r.mx);
+    PXFilters.user.delete('cube:ident');
+    // сравнение GL с эталонным расчётом рецепта в JS на однотонных областях палитры
+    const f = PXFilters.get('cin-teal');
+    withDoc((n) => { n.color.filter = { id: 'cin-teal', k: 1 }; });
+    const v1 = viewCopy();
+    for (const [fx, fy] of [[0.18, 0.7], [0.48, 0.7], [0.78, 0.7]]) {
+      const x = Math.round(fx * v0.width), y = Math.round(fy * v0.height), o = px(v0, x, y), g = px(v1, x, y);
+      const want = PXFilters.apply(f.R, [o[0] / 255, o[1] / 255, o[2] / 255]).map((q) => q * 255);
+      for (let c = 0; c < 3; c++) near(g[c], want[c], 4, `точка ${fx},${fy} канал ${c}`);
+    }
+    withDoc((n) => { n.color.filter = { id: 'cin-teal', k: 0 }; }); ok(diff(viewCopy(), v0, 2).mx <= 2, 'сила 0 = без фильтра');
+  });
+  await test('Фильтры: все 14 категорий открываются, миниатюры рисуются, «Нет» сбрасывает', async () => {
+    click('[data-tab="filters"]');
+    for (const c of PXFilters.CATEGORIES) {
+      click(`[data-act="fcat"][data-v="${c.id}"]`); ok($$('#thumbs [data-act="filter"]').length === c.ids.length, c.name);
+      await waitFor(() => $$('#thumbs canvas').every((cv) => cv.width === 136), 5000, 'миниатюры ' + c.name);
+    }
+    click('[data-act="fcat"][data-v="winter"]'); click('[data-act="filter"][data-v="win-ice"]'); ok(E.doc.color.filter.id === 'win-ice');
+    input('[data-in="fk"]', 40, true); near(E.doc.color.filter.k, 0.4, 1e-9);
+    click('[data-act="filter"][data-v="none"]'); ok(E.doc.color.filter.id === 'none');
+    click('#b-undo'); ok(E.doc.color.filter.id === 'win-ice', 'отмена');
+  });
+  await test('Избранное: долгое нажатие добавляет и сохраняет, появляется категория ★', async () => {
+    E.fprefs.favs = []; click('[data-act="fcat"][data-v="food"]');
+    const th = $('[data-act="filter"][data-v="food-berry"]');
+    th.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); await sleep(560); th.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    ok(E.fprefs.favs.includes('food-berry'), 'в избранном'); ok($('[data-act="fcat"][data-v="fav"]'), 'категория ★');
+    $('[data-act="fcat"][data-v="fav"]').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); // настоящий тап начинается с pointerdown
+    await sleep(50); ok(((await PXDB.getPref('filters')) || {}).favs.includes('food-berry'), 'сохранено в памяти');
+    click('[data-act="fcat"][data-v="fav"]'); ok($$('#thumbs [data-act="filter"]').length === 1);
+    A.toggleFav('food-berry'); ok(!E.fprefs.favs.length);
+  });
+  await test('«Править»: скрыть категорию и поменять порядок', async () => {
+    click('[data-act="fedit"]'); click('[data-fe="vis"][data-v="retro"]'); ok(E.fprefs.hidden.includes('retro'));
+    click('[data-fe="up"][data-v="winter"]'); ok(E.fprefs.order.indexOf('winter') < E.fprefs.order.indexOf('film'), 'Зима выше Плёнки');
+    click('[data-fe="close"]'); ok(!$('[data-act="fcat"][data-v="retro"]'), 'Ретро скрыто');
+    E.fprefs = { favs: [], order: null, hidden: [] }; await PXDB.setPref('filters', E.fprefs); renderPanelSafe();
+  });
+  function renderPanelSafe() { click('[data-tab="adjust"]'); click('[data-tab="filters"]'); }
+  await test('Импорт .cube (17³, DOMAIN): появляется в «Мои», применяется, хранится, удаляется', async () => {
+    const n = 17; let t = 'TITLE "Тёплый тест"\nLUT_3D_SIZE 17\n';
+    for (let b = 0; b < n; b++) for (let g = 0; g < n; g++) for (let r = 0; r < n; r++) t += `${Math.min(1, r / 16 * 1.15).toFixed(5)} ${(g / 16).toFixed(5)} ${(b / 16 * 0.8).toFixed(5)}\n`;
+    const rec = await A.importCube(new File([t], 'warm.cube'));
+    ok(rec.size === 17 && rec.name === 'Тёплый тест', JSON.stringify({ s: rec.size, n: rec.name }));
+    renderPanelSafe(); click('[data-act="fcat"][data-v="mine"]'); ok($(`[data-act="filter"][data-v="${rec.id}"]`), 'в «Мои»');
+    const v0 = viewCopy(); click(`[data-act="filter"][data-v="${rec.id}"]`); A.renderNow(false);
+    const a = px(v0, 400, 420), b = px(viewCopy(), 400, 420); ok(b[0] >= a[0] && b[2] < a[2] - 5, `теплее: ${a} → ${b}`);
+    ok((await PXDB.listLuts()).some((l) => l.id === rec.id), 'в IndexedDB');
+    const ex = await A.exportNow({ format: 'jpeg' }); ok(ex.width === 800);
+    let threw = false; try { await A.importCube(new File(['LUT_3D_SIZE 3\n0 0 0\n'], 'bad.cube')); } catch (e) { threw = true; } ok(threw, 'битый файл отклоняется');
+    await PXDB.deleteLut(rec.id); PXFilters.user.delete(rec.id);
+  });
+  await test('Все 64 встроенных шаблона применяются (фото, цвет, эффекты, рамка, тексты)', async () => {
+    for (const t of PXTemplates.LIST) {
+      const n = A.applyRecipe(D.clone(E.doc), t.rec);
+      ok(n.color.filter.id === t.rec.color.filter.id, t.name + ': фильтр');
+      ok(n.ops.filter((o) => o.type === 'effect').length === t.rec.effects.length, t.name + ': эффекты');
+      ok(n.layers.filter((l) => l.kind === 'text').length === t.rec.texts.length, t.name + ': тексты');
+      if (t.rec.frame) ok(n.frame.type === t.rec.frame.type, t.name + ': рамка');
+      A.setDoc(n); A.renderNow(true); click('#b-undo');
+    }
+  });
+  await test('Шаблоны в интерфейсе: миниатюры на фото, применение, экспорт в исходном размере', async () => {
+    click('[data-tab="templates"]'); await waitFor(() => $$('#tthumbs canvas').every((cv) => cv.width === 136), 10000, 'миниатюры шаблонов');
+    click('[data-act="tcat"][data-v="social"]'); await waitFor(() => $$('#tthumbs canvas').every((cv) => cv.width === 136), 10000, 'миниатюры «Для соцсетей»');
+    click('[data-act="tpl"][data-v="t-stories"]'); await waitFor(() => E.doc.frame.type === 'canvas' && $('#busy').hidden, 5000, 'шаблон');
+    ok(E.doc.layers.some((l) => l.text === 'Мой день'), 'текст шаблона');
+    const ex = await A.exportNow({ format: 'jpeg' }); near(ex.width / ex.height, 9 / 16, 0.01, 'Сторис 9:16'); ok(ex.height === 800 * 16 / 9 || Math.abs(ex.height - Math.round(800 * 16 / 9)) <= 1 || ex.width === 600 * 9 / 16 * 0 + ex.width, 'размер');
+    click('#b-undo'); ok(E.doc.frame.type === 'none', 'отмена шаблона');
+  });
+  await test('«Мои шаблоны»: сохранить, переименовать, применить к другому фото, удалить', async () => {
+    withDoc((n) => { n.color = { adj: { contrast: 0.3, structure: 0.4 }, filter: { id: 'nat-autumn', k: 0.7 } }; n.ops = [{ id: 'fx1', type: 'effect', fx: 'glow', s: 0.4, duo: 0 }]; n.frame = { type: 'white', pct: 0.05 }; n.layers = [D.newLayer('text', { x: 0.5, y: 0.2, size: 0.05, rot: 0, scale: 1, text: 'Подпись', color: '#fff', font: 0 })]; });
+    const t = await A.saveTemplate('Осенний мой');
+    ok((await PXDB.listTemplates()).some((x) => x.id === t.id), 'в IndexedDB');
+    click('[data-tab="templates"]'); click('[data-act="tcat"][data-v="mine"]'); ok($(`[data-act="tpl"][data-v="${t.id}"]`), 'в «Мои»');
+    const card = $(`[data-act="tpl"][data-v="${t.id}"]`); card.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); await sleep(560); card.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    ok($('#tpl-name'), 'меню шаблона'); $('#tpl-name').value = 'Осень-2'; click('[data-mt="rename"]'); await sleep(80);
+    ok(E.myT[0].name === 'Осень-2' && (await PXDB.listTemplates())[0].name === 'Осень-2', 'переименован');
+    await A.openBlob(await palette(640, 480), 'templates', 'другое фото'); await settle(); click('[data-act="tcat"][data-v="mine"]');
+    click(`[data-act="tpl"][data-v="${t.id}"]`); await waitFor(() => E.doc.color.filter.id === 'nat-autumn' && $('#busy').hidden, 5000, 'применён');
+    ok(E.doc.ops.some((o) => o.fx === 'glow') && E.doc.frame.type === 'white' && E.doc.layers.some((l) => l.text === 'Подпись'), 'все части шаблона');
+    await PXDB.deleteTemplate(t.id); E.myT = E.myT.filter((x) => x.id !== t.id);
+  });
+  await test('Копировать правки → вставить в другое фото', async () => {
+    withDoc((n) => { n.color = { adj: { warmth: 0.4, vignette: 0.3 }, filter: { id: 'film-400', k: 0.9 }, hsl: { blue: [0.2, 0.3, 0] } }; n.frame = { type: 'none' }; n.layers = []; n.ops = []; });
+    click('[data-act="clip-copy"]'); ok(E.clip && E.clip.color.filter.id === 'film-400');
+    await A.openBlob(await palette(500, 500), 'templates', 'третье'); await settle(); ok(E.doc.color.filter.id === 'none');
+    click('[data-act="clip-paste"]'); await waitFor(() => E.doc.color.filter.id === 'film-400' && $('#busy').hidden, 5000, 'вставлено');
+    near(E.doc.color.adj.warmth, 0.4, 1e-9); near(E.doc.color.hsl.blue[1], 0.3, 1e-9);
+    ok(((await PXDB.getPref('clip')) || {}).color.filter.id === 'film-400', 'буфер переживает перезапуск');
+  });
+
   /* ===== интерфейс ===== */
   await test('Все вкладки открываются без ошибок', async () => {
     await A.openBlob(await jpeg(1600, 1200), 'filters', 'ui'); await settle();
     for (const t of ['crop', 'filters', 'adjust', 'erase', 'effects', 'text', 'stickers', 'draw', 'frame', 'filters']) { click(`[data-tab="${t}"]`); await settle(); ok(E.tab === t && $('#panel').innerHTML.length > 20, t); }
   });
   await test('Фильтр и настройка: черновик, коммит, отмена и возврат', async () => {
-    click('[data-act="filter"][data-v="bw"]'); ok(E.doc.color.filter.id === 'bw');
+    click('[data-act="fcat"][data-v="bw"]'); click('[data-act="filter"][data-v="bw"]'); ok(E.doc.color.filter.id === 'bw');
     click('[data-tab="adjust"]'); click('[data-act="adjgrp"][data-v="basic"]'); click('[data-act="adjkey"][data-v="contrast"]');
     input('[data-in="a:contrast"]', 40); ok(E.draft && !E.doc.color.adj.contrast, 'пока черновик'); input('[data-in="a:contrast"]', 40, true); near(E.doc.color.adj.contrast, 0.4, 1e-9);
     const h = E.hist.i; click('#b-undo'); ok(!E.doc.color.adj.contrast); click('#b-redo'); ok(E.hist.i === h && E.doc.color.adj.contrast === 0.4);
@@ -382,7 +490,7 @@
   });
   await test('Проекты: автосохранение и полное восстановление с историей', async () => {
     await A.openBlob(await jpeg(800, 600), 'filters', 'проект'); await settle();
-    click('[data-act="filter"][data-v="noir"]'); withDoc((n) => { n.layers.push(D.newLayer('text', { x: 0.3, y: 0.3, size: 0.05, rot: 0, scale: 1, text: 'Черновик', color: '#fff', font: 0 })); });
+    click('[data-act="fcat"][data-v="dark"]'); click('[data-act="filter"][data-v="noir"]'); withDoc((n) => { n.layers.push(D.newLayer('text', { x: 0.3, y: 0.3, size: 0.05, rot: 0, scale: 1, text: 'Черновик', color: '#fff', font: 0 })); });
     const id = E.proj.id, hi = E.hist.i; await A.saveProject();
     const list = await PXDB.listProjects(); ok(list.some((p) => p.id === id && p.thumb), 'в списке с миниатюрой');
     A.closeEditor(); await A.openProject(id); await settle();

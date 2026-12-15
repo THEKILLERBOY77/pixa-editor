@@ -21,7 +21,7 @@
   ];
   const HSL_SW = [['red', '#ff3b30'], ['orange', '#ff9500'], ['yellow', '#ffcc00'], ['green', '#34c759'], ['aqua', '#30d5c8'], ['blue', '#0a84ff'], ['purple', '#8e5cf7'], ['magenta', '#ff2d92']];
   const LIGHT_COLORS = ['#fff2d6', '#ffd08a', '#ff9f6e', '#ffc2e0', '#c9e4ff', '#d6ffe8'];
-  const TABS = [['crop', '✂️', 'Обрезка'], ['filters', '🎨', 'Фильтры'], ['adjust', '🎚', 'Настройка'], ['retouch', '💄', 'Ретушь'], ['erase', '🧽', 'Удаление'], ['bg', '🌄', 'Фон'],
+  const TABS = [['crop', '✂️', 'Обрезка'], ['filters', '🎨', 'Фильтры'], ['templates', '🧾', 'Шаблоны'], ['adjust', '🎚', 'Настройка'], ['retouch', '💄', 'Ретушь'], ['erase', '🧽', 'Удаление'], ['bg', '🌄', 'Фон'],
     ['effects', '🪄', 'Эффекты'], ['text', '🔤', 'Текст'], ['stickers', '😀', 'Стикеры'], ['draw', '✏️', 'Рисунок'], ['frame', '🖼', 'Рамки']];
   const RATIOS = [['Свободно', 0], ['Оригинал', -1], ['1:1', 1], ['4:5', 0.8], ['5:4', 1.25], ['3:4', 0.75], ['4:3', 4 / 3], ['2:3', 2 / 3], ['3:2', 1.5], ['9:16', 9 / 16], ['16:9', 16 / 9], ['21:9', 21 / 9],
     ['Сторис', 9 / 16], ['Пост', 0.8], ['Обложка', 16 / 9]];
@@ -40,6 +40,7 @@
   const E = {
     proj: null, src: null, srcBlob: null, an: { faces: undefined, personMask: null, maskBlob: null },
     doc: null, hist: null, draft: null, tab: 'filters', sel: null, P: null,
+    fcat: 'popular', tcat: 'foryou', fprefs: { favs: [], order: null, hidden: [] }, clip: null, myT: [], thumbCache: new Map(),
     adjGroup: 'basic', adjKey: 'exposure', visTool: 'points', colTool: 'hsl', hslSel: 0, gradeZone: 'sh', curveCh: 'rgb', ptSel: -1, adjMode: null, quickSel: 'auto', lip: 0, brush: { mode: 'pen', color: '#ff3b5c', size: 0.012 }, eraseSize: 0.04, erase: [], drawLayer: null,
     effDraft: null, view: { z: 1, x: 0, y: 0 }, cmp: false, split: null,
     prefs: { quality: 'original', format: 'auto', jpegQ: 100 },
@@ -160,7 +161,7 @@
   const opOf = (d, type) => d.ops.find((o) => o.type === type);
 
   function renderTabs() { $('#tabs').innerHTML = TABS.map(([id, ic, nm]) => `<button data-tab="${id}" class="${E.tab === id ? 'on' : ''}"><i>${ic}</i>${nm}</button>`).join(''); }
-  function renderPanel() { const fn = PANELS[E.tab]; panel.innerHTML = fn ? fn() : ''; if (E.tab === 'filters') drawThumbs(); if ($('#curve')) initCurve(); renderTabs(); }
+  function renderPanel() { const fn = PANELS[E.tab]; panel.innerHTML = fn ? fn() : ''; if (E.tab === 'filters') drawThumbs(); if (E.tab === 'templates') drawTemplateThumbs(); if ($('#curve')) initCurve(); renderTabs(); }
   function refreshDots() { if (E.tab === 'adjust') { const sc = panel.scrollTop; renderPanel(); panel.scrollTop = sc; } }
 
   const PANELS = {
@@ -182,9 +183,22 @@
       <p class="note">Холст (расширить кадр до пропорции без обрезки) — во вкладке «Рамки».</p></div>`;
     },
     filters() {
-      const f = cur().color.filter;
-      return `<div class="scroll" id="thumbs">${PX.GL.FILTERS.map((x, i) => `<button class="thumb ${f.id === x.id ? 'on' : ''}" data-act="filter" data-v="${x.id}"><canvas width="1" height="1" data-i="${i}"></canvas>${x.name}</button>`).join('')}</div>
-      <div class="pp">${f.id !== 'none' ? sl('Сила', 'fk', 0, 100, f.k * 100) : '<p class="note">Выберите фильтр</p>'}</div>`;
+      const f = cur().color.filter, ids = filterIds(E.fcat);
+      return `<div class="scroll"><button class="chip ${f.id === 'none' ? 'on' : ''}" data-act="filter" data-v="none">Нет</button>
+        ${filterCats().map((c) => `<button class="chip ${E.fcat === c.id ? 'on' : ''}" data-act="fcat" data-v="${c.id}">${esc(c.name)}</button>`).join('')}
+        <button class="chip" data-act="fedit">✎ Править</button></div>
+      <div class="scroll" id="thumbs">${ids.length ? ids.map((id) => { const x = PXFilters.get(id); return `<button class="thumb ${f.id === id ? 'on' : ''}" data-act="filter" data-v="${id}" data-lp="fav"><canvas width="1" height="1" data-fid="${id}"></canvas>${isFav(id) ? '★ ' : ''}${esc(x.name)}</button>`; }).join('')
+        : `<p class="note">${E.fcat === 'fav' ? 'Долгое нажатие на фильтр добавляет его в избранное.' : 'Своих LUT пока нет — импортируйте файл .cube.'}</p>`}</div>
+      ${E.fcat === 'mine' ? '<div class="pp"><button class="chip on" data-act="cube-import">＋ Импорт .cube</button></div>' : ''}
+      <div class="pp">${f.id !== 'none' ? sl('Сила', 'fk', 0, 100, f.k * 100) : '<p class="note">Долгое нажатие — в избранное. Удерживайте «Сравнить», чтобы увидеть оригинал.</p>'}</div>`;
+    },
+    templates() {
+      const cats = PXTemplates.CATEGORIES.concat([{ id: 'mine', name: 'Мои' }]);
+      const list = E.tcat === 'mine' ? E.myT : PXTemplates.LIST.filter((t) => t.cat === E.tcat);
+      return `<div class="scroll">${cats.map((c) => `<button class="chip ${E.tcat === c.id ? 'on' : ''}" data-act="tcat" data-v="${c.id}">${esc(c.name)}</button>`).join('')}</div>
+      <div class="scroll" id="tthumbs">${list.length ? list.map((t) => `<button class="thumb tpl" data-act="tpl" data-v="${t.id}" ${E.tcat === 'mine' ? 'data-lp="mytpl"' : ''}><canvas width="1" height="1" data-tid="${t.id}"></canvas>${esc(t.name)}</button>`).join('')
+        : '<p class="note">Сохраните свои правки как шаблон — кнопка ниже. Долгое нажатие на свой шаблон — переименовать или удалить.</p>'}</div>
+      <div class="scroll"><button class="chip" data-act="tpl-save">💾 Сохранить как шаблон</button><button class="chip" data-act="clip-copy">📋 Копировать правки</button><button class="chip" data-act="clip-paste" ${E.clip ? '' : 'disabled'}>📥 Вставить правки</button></div>`;
     },
     adjust() {
       const d = cur(), c = d.color, grp = ADJ_GROUPS.find((x) => x[0] === E.adjGroup);
@@ -298,18 +312,26 @@
   };
 
   function drawThumbs() {
-    setTimeout(() => {
-      if (E.tab !== 'filters' || !E.src) return;
-      if (!E.thumbs || E.thumbsFor !== E.src) {
-        const sq = U.canvas(136, 136), p = E.src.proxy, m = Math.min(p.width, p.height);
-        sq.getContext('2d').drawImage(p, (p.width - m) / 2, (p.height - m) / 2, m, m, 0, 0, 136, 136);
-        if (!TR) TR = new PX.GL.Engine(U.canvas(136, 136));
-        TR.setImage(sq);
-        E.thumbs = PX.GL.FILTERS.map((f) => { TR.render(PX.GL.colorParams({ adj: {}, filter: { id: f.id, k: 1 } })); const c = U.canvas(136, 136); c.getContext('2d').drawImage(TR.c, 0, 0); return c; });
-        E.thumbsFor = E.src;
+    const cvs = $$('#thumbs canvas[data-fid]'); if (!cvs.length || !E.src) return;
+    if (!TR) TR = new PX.GL.Engine(U.canvas(136, 136));
+    if (E.thumbsFor !== E.src) {
+      const sq = U.canvas(136, 136), p = E.src.proxy, m = Math.min(p.width, p.height);
+      sq.getContext('2d').drawImage(p, (p.width - m) / 2, (p.height - m) / 2, m, m, 0, 0, 136, 136);
+      TR.setImage(sq); E.thumbsFor = E.src;
+    }
+    let i = 0;
+    const step = () => {
+      if (E.tab !== 'filters') return;
+      for (let n = 0; n < 4; n++) {
+        const cv = cvs[i++]; if (!cv) return;
+        const id = cv.dataset.fid, key = E.src.id + '|f|' + id;
+        let c = E.thumbCache.get(key);
+        if (!c) { const pr = PX.GL.colorParams({ adj: {}, filter: { id, k: 1 } }); TR.setLUT(PXFilters.lut(id), id); TR.render(pr); c = U.canvas(136, 136); c.getContext('2d').drawImage(TR.c, 0, 0); E.thumbCache.set(key, c); }
+        cv.width = cv.height = 136; cv.getContext('2d').drawImage(c, 0, 0);
       }
-      $$('#thumbs canvas').forEach((cv) => { cv.width = cv.height = 136; cv.getContext('2d').drawImage(E.thumbs[+cv.dataset.i], 0, 0); });
-    }, 0);
+      setTimeout(step, 0);
+    };
+    step();
   }
 
   function setTab(t) {
@@ -317,6 +339,7 @@
     cancelDraft(); E.erase = []; E.drawLayer = null; E.effDraft = null;
     if (!['text', 'stickers'].includes(t)) E.sel = null;
     E.tab = t; E.cratioSel = 0; E.ptSel = -1; setAdjMode();
+    if (t === 'templates') for (const k of [...E.thumbCache.keys()]) if (!k.includes('|f|')) E.thumbCache.delete(k);
     $('#tabs').hidden = t === 'quick';
     renderPanel(); render();
     if (t === 'retouch') ensureFaces();
@@ -343,6 +366,150 @@
     return E.an.personMask;
   }
 
+
+  /* ================= Фильтры: категории, избранное, свои LUT ================= */
+  function catOrder() {
+    const all = PXFilters.CATEGORIES.map((c) => c.id), o = (E.fprefs.order || []).filter((id) => all.includes(id));
+    return o.concat(all.filter((id) => !o.includes(id)));
+  }
+  function filterCats() {
+    const out = [];
+    if (E.fprefs.favs.length) out.push({ id: 'fav', name: '★ Избранное' });
+    out.push({ id: 'mine', name: 'Мои' });
+    for (const id of catOrder()) if (!E.fprefs.hidden.includes(id)) out.push(PXFilters.CATEGORIES.find((c) => c.id === id));
+    return out;
+  }
+  function filterIds(cat) {
+    if (cat === 'fav') return E.fprefs.favs.filter((id) => PXFilters.get(id));
+    if (cat === 'mine') return [...PXFilters.user.keys()];
+    const c = PXFilters.CATEGORIES.find((x) => x.id === cat); return c ? c.ids : [];
+  }
+  const isFav = (id) => E.fprefs.favs.includes(id);
+  function saveFPrefs() { PXDB.setPref('filters', E.fprefs).catch(() => {}); }
+  function toggleFav(id) {
+    if (!id || id === 'none') return;
+    const i = E.fprefs.favs.indexOf(id);
+    if (i >= 0) { E.fprefs.favs.splice(i, 1); toast('Убрано из избранного'); } else { E.fprefs.favs.push(id); toast('★ Добавлено в избранное'); }
+    if (E.fcat === 'fav' && !E.fprefs.favs.length) E.fcat = 'popular';
+    saveFPrefs(); renderPanel();
+  }
+  function filterEditSheet() {
+    const order = catOrder();
+    openSheet(`<h3>Категории фильтров</h3><p class="note">Порядок стрелками, 👁 — показать или скрыть.</p>
+      <div class="layers">${order.map((id) => { const c = PXFilters.CATEGORIES.find((x) => x.id === id), hid = E.fprefs.hidden.includes(id);
+        return `<div class="lrow"><span class="nm">${esc(c.name)}</span><button class="t" data-fe="up" data-v="${id}">↑</button><button class="t" data-fe="down" data-v="${id}">↓</button><button class="t" data-fe="vis" data-v="${id}">${hid ? '◌' : '👁'}</button></div>`; }).join('')}</div>
+      <h3>Мои LUT</h3>${[...PXFilters.user.values()].map((l) => `<div class="lrow"><span class="nm">${esc(l.name)}</span><button class="t" data-fe="del" data-v="${l.id}">🗑</button></div>`).join('') || '<p class="note">Пока нет — «Мои» → «Импорт .cube».</p>'}
+      <button class="ghost wide" data-fe="close">Готово</button>`, () => renderPanel());
+    $('#sheet').onclick = async (e) => {
+      const b = e.target.closest('[data-fe]'); if (!b) return; const v = b.dataset.v, act = b.dataset.fe;
+      if (act === 'close') return closeSheet();
+      if (act === 'up' || act === 'down') { const o = catOrder(), i = o.indexOf(v), j = act === 'up' ? i - 1 : i + 1; if (j >= 0 && j < o.length) { [o[i], o[j]] = [o[j], o[i]]; E.fprefs.order = o; } }
+      if (act === 'vis') { const h = E.fprefs.hidden, i = h.indexOf(v); if (i >= 0) h.splice(i, 1); else h.push(v); if (E.fcat === v) E.fcat = 'mine'; }
+      if (act === 'del') { if (!confirm('Удалить этот LUT? Фото, где он применён, потеряют фильтр.')) return; await PXDB.deleteLut(v); PXFilters.user.delete(v); E.thumbCache.clear(); }
+      saveFPrefs(); filterEditSheet();
+    };
+  }
+  async function importCube(file) {
+    const text = await file.text();
+    const r = PXFilters.parseCube(text);
+    const id = 'cube:' + D.uid('U'), name = (r.title || file.name.replace(/\.cube$/i, '')).slice(0, 40) || 'Мой LUT';
+    const rec = { id, name, size: r.size, lut: r.lut, created: Date.now() };
+    await PXDB.putLut(rec); PXFilters.user.set(id, rec);
+    return rec;
+  }
+
+  /* ================= Шаблоны и копирование правок ================= */
+  function recipeFromDoc(d) {
+    const c = D.clone(d.color); delete c.points; // точки привязаны к конкретному фото
+    return { color: c, effects: d.ops.filter((o) => o.type === 'effect').map((o) => ({ fx: o.fx, s: o.s, duo: o.duo || 0 })), frame: D.clone(d.frame),
+      texts: d.layers.filter((l) => l.kind === 'text' || l.kind === 'sticker').map((l) => { const o = D.clone(l); delete o.id; delete o._w; delete o._h; return o; }) };
+  }
+  // Применяет рецепт к документу: цвет и эффекты заменяются, рамка — если задана, тексты добавляются
+  function applyRecipe(d, rec) {
+    d.color = Object.assign({ adj: {}, filter: { id: 'none', k: 1 } }, D.clone(rec.color));
+    if (d.color.filter && d.color.filter.id !== 'none' && !PXFilters.get(d.color.filter.id)) d.color.filter = { id: 'none', k: 1 };
+    d.ops = d.ops.filter((o) => o.type !== 'effect').concat((rec.effects || []).map((e) => Object.assign({ id: D.uid('F'), type: 'effect' }, e)));
+    if (rec.frame) d.frame = Object.assign({ type: 'none', pct: 0.04, color: '#ffffff' }, D.clone(rec.frame));
+    for (const t of rec.texts || []) { const o = D.clone(t), k = o.kind || 'text'; delete o.kind; d.layers.push(D.newLayer(k, o)); }
+    return d;
+  }
+  const tplById = (id) => PXTemplates.get(id) || E.myT.find((t) => t.id === id);
+  async function applyTemplate(id) {
+    const t = tplById(id); if (!t) return;
+    const n = applyRecipe(D.clone(E.doc), t.rec);
+    await task('Применяю шаблон…', () => { setDoc(n); renderNow(false); });
+    toast('Шаблон «' + t.name + '» применён. Отменить — ↶');
+  }
+  // Мини-исходник (~200 px) для миниатюр шаблонов: те же нормированные координаты, что у фото
+  function miniSrc() {
+    if (E.mini && E.mini.of === E.src) return E.mini;
+    const p = U.fit(E.src.proxy, 200), m = Object.create(PXSource.prototype);
+    Object.assign(m, { id: E.src.id + ':mini', w: E.src.w, h: E.src.h, proxy: p, ps: p.width / E.src.w, exif: {}, m: [1, 0, 0, 1, 0, 0], of: E.src });
+    return (E.mini = m);
+  }
+  function renderRecipeThumb(rec) {
+    const ms = miniSrc(), d = applyRecipe(D.clone(E.doc), rec), P = pipe.preview(d, ms, E.an, {});
+    const c = U.canvas(pipe.gl.c.width, pipe.gl.c.height), x = c.getContext('2d'); x.drawImage(pipe.gl.c, 0, 0);
+    R.drawLayers(x, d, ms, P.base, P.S.info.flip, null);
+    return c;
+  }
+  function drawTemplateThumbs() {
+    const cvs = $$('#tthumbs canvas'); if (!cvs.length) return;
+    let i = 0;
+    const step = () => {
+      if (E.tab !== 'templates' || !E.src) return;
+      const cv = cvs[i++]; if (!cv) { renderNow(false); return; }
+      const key = E.src.id + '|' + cv.dataset.tid + '|' + E.hist.i;
+      let c = E.thumbCache.get(key);
+      if (!c) { const t = tplById(cv.dataset.tid); if (!t) return setTimeout(step, 0); c = renderRecipeThumb(t.rec); E.thumbCache.set(key, c); }
+      const s = Math.max(c.width, c.height), sz = 136; cv.width = cv.height = sz;
+      cv.getContext('2d').drawImage(c, (sz - (c.width * sz) / s) / 2, (sz - (c.height * sz) / s) / 2, (c.width * sz) / s, (c.height * sz) / s);
+      setTimeout(step, 0);
+    };
+    step();
+  }
+  function myTemplateSheet(id) {
+    const t = E.myT.find((x) => x.id === id); if (!t) return;
+    openSheet(`<h3>Шаблон</h3><input id="tpl-name" class="inp" value="${esc(t.name)}" maxlength="40">
+      <div class="btns"><button data-mt="rename">Переименовать</button><button class="danger" data-mt="del">Удалить</button></div><button class="ghost wide" data-mt="close">Закрыть</button>`);
+    $('#sheet').onclick = async (e) => {
+      const b = e.target.closest('[data-mt]'); if (!b) return;
+      if (b.dataset.mt === 'rename') { t.name = $('#tpl-name').value.trim() || t.name; await PXDB.putTemplate(t); toast('Переименовано'); }
+      if (b.dataset.mt === 'del') { if (!confirm('Удалить шаблон «' + t.name + '»?')) return; await PXDB.deleteTemplate(t.id); E.myT = E.myT.filter((x) => x.id !== t.id); toast('Шаблон удалён'); }
+      closeSheet(); renderPanel();
+    };
+  }
+  function saveTemplateSheet() {
+    openSheet(`<h3>Сохранить как шаблон</h3><p class="note">Сохранятся фильтр, настройки, эффекты, рамка и тексты — их можно применить к любому фото.</p>
+      <input id="tpl-name" class="inp" value="Мой стиль ${E.myT.length + 1}" maxlength="40"><button class="pri wide" data-st="ok">Сохранить</button><button class="ghost wide" data-st="no">Отмена</button>`);
+    $('#sheet').onclick = async (e) => {
+      const b = e.target.closest('[data-st]'); if (!b) return;
+      if (b.dataset.st === 'ok') await saveTemplate($('#tpl-name').value.trim() || 'Мой стиль');
+      closeSheet(); E.tcat = 'mine'; renderPanel();
+    };
+  }
+  async function saveTemplate(name) {
+    const th = U.canvas(160, Math.max(1, Math.round((160 * view.height) / Math.max(1, view.width)))); th.getContext('2d').drawImage(view, 0, 0, th.width, th.height);
+    const t = { id: 'my:' + D.uid('M'), name, created: Date.now(), rec: recipeFromDoc(E.doc), thumb: await new Promise((r) => th.toBlob(r, 'image/jpeg', 0.8)) };
+    await PXDB.putTemplate(t); E.myT.unshift(t); toast('Шаблон «' + name + '» сохранён');
+    return t;
+  }
+  function copyEdits() { E.clip = recipeFromDoc(E.doc); PXDB.setPref('clip', E.clip).catch(() => {}); toast('Правки скопированы — их можно вставить в другое фото'); }
+  async function pasteEdits() {
+    if (!E.clip) return toast('Сначала скопируйте правки');
+    const n = applyRecipe(D.clone(E.doc), E.clip);
+    await task('Вставляю правки…', () => { setDoc(n); renderNow(false); }); toast('Правки вставлены');
+  }
+
+  // Долгое нажатие на элементах с data-lp (избранное, меню своего шаблона)
+  let lpTimer = 0, lpFired = false;
+  panel.addEventListener('pointerdown', (e) => {
+    const el = e.target.closest('[data-lp]'); lpFired = false; clearTimeout(lpTimer); if (!el) return;
+    lpTimer = setTimeout(() => { lpFired = true; if (el.dataset.lp === 'fav') toggleFav(el.dataset.v); else if (el.dataset.lp === 'mytpl') myTemplateSheet(el.dataset.v); }, 480);
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach((t) => panel.addEventListener(t, () => clearTimeout(lpTimer)));
+  panel.addEventListener('click', (e) => { if (lpFired) { lpFired = false; e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+
   /* ================= действия панели ================= */
   panel.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-act]'); if (!b) return;
@@ -360,6 +527,14 @@
       case 'geo-reset': setDoc(Object.assign(D.clone(E.doc), { geo: G.defGeo() })); return renderPanel();
       // цвет
       case 'filter': { const n = D.clone(E.doc); n.color.filter = { id: v, k: 1 }; setDoc(n); return renderPanel(); }
+      case 'fcat': E.fcat = v; return renderPanel();
+      case 'fedit': return filterEditSheet();
+      case 'cube-import': return $('#f-cube').click();
+      case 'tcat': E.tcat = v; return renderPanel();
+      case 'tpl': return applyTemplate(v);
+      case 'tpl-save': return saveTemplateSheet();
+      case 'clip-copy': copyEdits(); return renderPanel();
+      case 'clip-paste': return pasteEdits();
       case 'adjgrp': { E.adjGroup = v; const g = ADJ_GROUPS.find((x) => x[0] === v); if (g[2]) E.adjKey = g[2][0][0]; setAdjMode(); return renderPanel(); }
       case 'adjkey': E.adjKey = v; setAdjMode(); return renderPanel();
       case 'autoenh': { const n = D.clone(E.doc); n.color.adj = Object.assign({}, n.color.adj, PX.ai.autoEnhance(E.src.proxy)); setDoc(n); toast('Улучшено автоматически'); return renderPanel(); }
@@ -860,10 +1035,12 @@
       <div class="lbl">Качество экспорта</div>${seg('quality', [['original', 'Оригинал'], ['hd', 'HD (резче)']], p.quality)}
       <div class="lbl">Формат</div>${seg('format', [['auto', 'Авто'], ['jpeg', 'JPG'], ['png', 'PNG']], p.format)}
       ${sl('Качество JPG', 'jq', 60, 100, p.jpegQ)}
+      <div class="btns"><button data-clip="copy">📋 Копировать правки</button><button data-clip="paste">📥 Вставить правки</button></div>
       <p class="note">«Авто» сохраняет в PNG, если есть прозрачность, иначе в JPG. Экспорт всегда в полном разрешении исходного фото (${E.src.w}×${E.src.h}).</p>
       <button class="ghost wide" data-close>Готово</button>`);
     const sh = $('#sheet');
-    sh.onclick = (e) => { if (e.target.closest('[data-close]')) return closeSheet(); const b = e.target.closest('[data-seg] button'); if (!b) return; const g = b.parentElement.dataset.seg; E.prefs[g] = b.dataset.v; $$('button', b.parentElement).forEach((x) => x.classList.toggle('on', x === b)); savePrefs(); };
+    sh.onclick = (e) => { if (e.target.closest('[data-close]')) return closeSheet();
+      const cb = e.target.closest('[data-clip]'); if (cb) { closeSheet(); return cb.dataset.clip === 'copy' ? copyEdits() : pasteEdits(); } const b = e.target.closest('[data-seg] button'); if (!b) return; const g = b.parentElement.dataset.seg; E.prefs[g] = b.dataset.v; $$('button', b.parentElement).forEach((x) => x.classList.toggle('on', x === b)); savePrefs(); };
     sh.oninput = (e) => { if (e.target.dataset.in === 'jq') { E.prefs.jpegQ = +e.target.value; e.target.parentElement.querySelector('b').textContent = e.target.value; savePrefs(); } };
   };
   function savePrefs() { PXDB.setPref('export', E.prefs).catch(() => {}); }
@@ -914,6 +1091,7 @@
     if (!E.persisted) { E.persisted = true; PXDB.persist(); }
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden && E.proj) saveProject().catch(() => {}); });
+  window.addEventListener('pagehide', () => { if (E.proj) saveProject().catch(() => {}); });
 
   async function startEditor(src, blob, proj, hist, an, tab) {
     E.src = src; E.srcBlob = blob; E.proj = proj; src.id = proj.id + ':' + Date.now();
@@ -974,6 +1152,11 @@
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     await task('Открываю фото…', () => openBlob(f, startTab, f.name));
   };
+  $('#f-cube').onchange = async (e) => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    try { const r = await importCube(f); E.fcat = 'mine'; const n = D.clone(E.doc); n.color.filter = { id: r.id, k: 1 }; setDoc(n); renderPanel(); toast(`LUT «${r.name}» (${r.size}³) добавлен в «Мои»`); }
+    catch (err) { toast('Не удалось прочитать .cube: ' + err.message, 5000); }
+  };
   $('#card-collage').onclick = () => {
     const inp = $('#f-many');
     inp.onchange = async () => {
@@ -989,10 +1172,14 @@
 
   (async () => {
     try { const p = await PXDB.getPref('export'); if (p) Object.assign(E.prefs, p); } catch (e) {}
+    try { const fp = await PXDB.getPref('filters'); if (fp) Object.assign(E.fprefs, fp); } catch (e) {}
+    try { E.clip = (await PXDB.getPref('clip')) || null; } catch (e) {}
+    try { for (const l of await PXDB.listLuts()) PXFilters.user.set(l.id, l); } catch (e) {}
+    try { E.myT = await PXDB.listTemplates(); } catch (e) {}
     refreshProjects();
   })();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !/[?&]nosw\b/.test(location.search)) navigator.serviceWorker.register('sw.js').catch(() => {});
 
-  window.PXApp = { E, pipe, openBlob, openProject, exportNow, setTab, commit, setDoc, renderNow, undo, redo, saveProject, closeEditor, cur };
+  window.PXApp = { applyRecipe, recipeFromDoc, importCube, saveTemplate, copyEdits, pasteEdits, applyTemplate, toggleFav, E, pipe, openBlob, openProject, exportNow, setTab, commit, setDoc, renderNow, undo, redo, saveProject, closeEditor, cur };
   if (/[?&]test\b/.test(location.search)) { const s = document.createElement('script'); s.src = 'tests.js?' + Date.now(); document.body.appendChild(s); }
 })();

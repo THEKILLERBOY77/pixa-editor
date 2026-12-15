@@ -208,7 +208,7 @@
       const params = this.params(doc, S, Lc, opts.original);
       const cpu = this.stage({ x: 0, y: 0, w: S.GW, h: S.GH }, S.ops.length, S);
       this.gl.setGlobal(Lc.L, params, Lc.key);
-      this.gl.setCurve(params.curve);
+      this.gl.setCurve(params.curve); this.gl.setLUT(PXFilters.lut(params.lutId), params.lutId);
       this.gl.setImage(cpu);
       const O = { x: 0, y: 0, w: F.FW, h: F.FH };
       this.gl.render(params, this.glView(F, O, S, { T: { x: 0, y: 0, w: S.GW, h: S.GH } }));
@@ -235,7 +235,7 @@
         const F = this.frameAt(doc, S), FW = F.FW, FH = F.FH;
         const Lc = this.globalL(doc, src, analysis, gl);
         const params = this.params(doc, S, Lc, false), long = Math.max(S.info.gw, S.info.gh);
-        gl.setGlobal(Lc.L, params, 'export|' + Lc.key); gl.setCurve(params.curve);
+        gl.setGlobal(Lc.L, params, 'export|' + Lc.key); gl.setCurve(params.curve); gl.setLUT(PXFilters.lut(params.lutId), params.lutId);
         const gm = PX.GL.Engine.margin(params, long, 1, S.info.gw, S.info.gh);
         let maxM = gm; for (let k = 0; k < S.ops.length; k++) { const d = OPS[S.ops[k].type]; if (d) maxM += Math.ceil(d.margin(S.ops[k], this.rc({ x: 0, y: 0, w: 1, h: 1 }, S)) || 0); }
         const lim = Math.floor(Math.sqrt(CANVAS_LIMIT)) - 8, maxT = Math.min(gl.maxTex, 4096);
