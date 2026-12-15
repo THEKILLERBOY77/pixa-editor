@@ -33,6 +33,7 @@
   }
   const A = PXApp, E = A.E;
   const click = (sel) => { const el = typeof sel === 'string' ? $(sel) : sel; if (!el) throw new Error('Нет элемента ' + sel); el.click(); };
+  const tab = (t) => A.setTab(t);
   const input = (sel, v, change) => { const el = $(sel); if (!el) throw new Error('Нет элемента ' + sel); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); if (change) el.dispatchEvent(new Event('change', { bubbles: true })); };
   const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
   const settle = async () => { await frame(); await frame(); A.renderNow(false); };
@@ -223,12 +224,12 @@
     withDoc((n) => { n.layers = []; });
     const a2 = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob), b2 = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
     const r = seams(a2, b2, 256); ok(r.mx <= 6 && r.over === 0, `перспектива: расхождений ${r.over}, макс ${r.mx}`);
-    const v0 = viewCopy(); click('[data-tab="crop"]'); click('[data-act="rot-r"]'); click('[data-act="rot-l"]'); click('[data-tab="adjust"]'); await settle();
+    const v0 = viewCopy(); tab('crop'); click('[data-act="rot-r"]'); click('[data-act="rot-l"]'); tab('adjust'); await settle();
     ok(meanDiff(viewCopy(), v0) < 0.5, 'поворот туда-обратно не меняет вид');
   });
   await test('Обрезка: все пропорции и пресеты, выпрямление ±45°, перспектива через ползунки', async () => {
     withDoc((n) => { n.geo = G.defGeo(); n.layers = []; n.color = { adj: {}, filter: { id: 'none', k: 1 } }; });
-    click('[data-tab="crop"]'); await settle();
+    tab('crop'); await settle();
     const want = { 2: 1, 3: 0.8, 4: 1.25, 5: 0.75, 6: 4 / 3, 7: 2 / 3, 8: 1.5, 9: 9 / 16, 10: 16 / 9, 11: 21 / 9, 12: 9 / 16, 13: 0.8, 14: 16 / 9 };
     for (const [i, r] of Object.entries(want)) { click(`[data-act="ratio"][data-v="${i}"]`); const inf = G.info(E.doc.geo, E.src.w, E.src.h); near(inf.gw / inf.gh, r, 0.01, 'пропорция ' + i); }
     input('[data-in="straight"]', 45, true); ok(E.doc.geo.straighten === 45);
@@ -237,19 +238,19 @@
     click('[data-act="geo-reset"]'); ok(!E.doc.geo.persV && E.doc.geo.straighten === 0);
   });
   await test('Холст: 1:1 без обрезки, заливка цветом / градиентом / размытым фото, скругление', async () => {
-    click('[data-tab="frame"]'); click('[data-act="ftype"][data-v="canvas"]'); click('[data-act="fratio"][data-v="1"]'); click('[data-act="draft-ok"]');
+    tab('frame'); click('[data-act="ftype"][data-v="canvas"]'); click('[data-act="fratio"][data-v="1"]'); A.applyDraft();
     let ex = await A.exportNow({ format: 'png' }); ok(ex.width === 1600 && ex.height === 1600, `${ex.width}x${ex.height}`);
     for (const f of ['grad', 'blur']) {
-      click('[data-act="ffill"][data-v="' + f + '"]'); input('[data-in="frad"]', 40); click('[data-act="draft-ok"]'); ok(E.doc.frame.fill === f);
+      click('[data-act="ffill"][data-v="' + f + '"]'); input('[data-in="frad"]', 40); A.applyDraft(); ok(E.doc.frame.fill === f);
       const a = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
       const r = seams(a, b, 256); ok(r.mx <= 6 && r.over === 0, `${f}: расхождений ${r.over}, макс ${r.mx}`);
       ok(px(a, 5, 5)[3] === 255, 'поля непрозрачные');
     }
     const top = px(await decode((await A.exportNow({ format: 'png' })).blob), 800, 20); ok(top[3] === 255, 'холст сверху залит');
-    click('[data-act="ftype"][data-v="none"]'); click('[data-act="draft-ok"]'); ex = await A.exportNow({ format: 'jpeg' }); ok(ex.height === 1200);
+    click('[data-act="ftype"][data-v="none"]'); A.applyDraft(); ex = await A.exportNow({ format: 'jpeg' }); ok(ex.height === 1200);
   });
   await test('Настройка через интерфейс: группы, ползунок, двойной тап — сброс, точки, пипетка, кривые', async () => {
-    click('[data-tab="adjust"]');
+    tab('adjust');
     for (const g of ['basic', 'visual', 'texture', 'vibe', 'color', 'optics']) { click(`[data-act="adjgrp"][data-v="${g}"]`); ok(E.adjGroup === g && $('#panel').innerHTML.length > 50, g); }
     click('[data-act="adjgrp"][data-v="texture"]'); click('[data-act="adjkey"][data-v="structure"]'); input('[data-in="a:structure"]', 60, true); near(E.doc.color.adj.structure, 0.6, 1e-9);
     const sl = $('[data-in="a:structure"]'); sl.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); sl.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); ok(!E.doc.color.adj.structure, 'двойной тап сбросил');
@@ -276,13 +277,13 @@
   });
   await test('Быстрая правка: экран после выбора фото, переключатели, «Редактировать дальше»', async () => {
     await A.openBlob(await palette(800, 600), 'quick', 'быстро'); await settle();
-    ok(E.tab === 'quick' && $('#tabs').hidden, 'экран быстрой правки, вкладки скрыты');
+    ok(E.tab === 'quick' && !$('#tbar').hidden && $('#t-name').textContent === 'Быстрая правка', 'экран быстрой правки с ✕/✓');
     const v0 = viewCopy();
     for (const k of ['auto', 'haze', 'bright', 'vivid']) { click(`[data-act="quick"][data-v="${k}"]`); ok(E.doc.color.quick[k] > 0, k); }
     input('[data-in="q:vivid"]', 100, true); near(E.doc.color.quick.vivid, 1, 1e-9);
     A.renderNow(false); ok(meanDiff(viewCopy(), v0) > 1, 'фото изменилось');
     click('[data-act="quick"][data-v="haze"]'); ok(!E.doc.color.quick.haze, 'выключилось');
-    click('[data-act="quick-done"]'); ok(E.tab === 'filters' && !$('#tabs').hidden, 'обычный редактор');
+    click('#t-ok'); ok(E.tab === null && $('#tbar').hidden && $$('#panel [data-tab]').length === 12, 'сетка всех инструментов');
   });
 
 
@@ -313,7 +314,7 @@
     withDoc((n) => { n.color.filter = { id: 'cin-teal', k: 0 }; }); ok(diff(viewCopy(), v0, 2).mx <= 2, 'сила 0 = без фильтра');
   });
   await test('Фильтры: все 14 категорий открываются, миниатюры рисуются, «Нет» сбрасывает', async () => {
-    click('[data-tab="filters"]');
+    tab('filters');
     for (const c of PXFilters.CATEGORIES) {
       click(`[data-act="fcat"][data-v="${c.id}"]`); ok($$('#thumbs [data-act="filter"]').length === c.ids.length, c.name);
       await waitFor(() => $$('#thumbs canvas').every((cv) => cv.width === 136), 5000, 'миниатюры ' + c.name);
@@ -339,7 +340,7 @@
     click('[data-fe="close"]'); ok(!$('[data-act="fcat"][data-v="retro"]'), 'Ретро скрыто');
     E.fprefs = { favs: [], order: null, hidden: [] }; await PXDB.setPref('filters', E.fprefs); renderPanelSafe();
   });
-  function renderPanelSafe() { click('[data-tab="adjust"]'); click('[data-tab="filters"]'); }
+  function renderPanelSafe() { tab('adjust'); tab('filters'); }
   await test('Импорт .cube (17³, DOMAIN): появляется в «Мои», применяется, хранится, удаляется', async () => {
     const n = 17; let t = 'TITLE "Тёплый тест"\nLUT_3D_SIZE 17\n';
     for (let b = 0; b < n; b++) for (let g = 0; g < n; g++) for (let r = 0; r < n; r++) t += `${Math.min(1, r / 16 * 1.15).toFixed(5)} ${(g / 16).toFixed(5)} ${(b / 16 * 0.8).toFixed(5)}\n`;
@@ -364,7 +365,7 @@
     }
   });
   await test('Шаблоны в интерфейсе: миниатюры на фото, применение, экспорт в исходном размере', async () => {
-    click('[data-tab="templates"]'); await waitFor(() => $$('#tthumbs canvas').every((cv) => cv.width === 136), 10000, 'миниатюры шаблонов');
+    tab('templates'); await waitFor(() => $$('#tthumbs canvas').every((cv) => cv.width === 136), 10000, 'миниатюры шаблонов');
     click('[data-act="tcat"][data-v="social"]'); await waitFor(() => $$('#tthumbs canvas').every((cv) => cv.width === 136), 10000, 'миниатюры «Для соцсетей»');
     click('[data-act="tpl"][data-v="t-stories"]'); await waitFor(() => E.doc.frame.type === 'canvas' && $('#busy').hidden, 5000, 'шаблон');
     ok(E.doc.layers.some((l) => l.text === 'Мой день'), 'текст шаблона');
@@ -375,7 +376,7 @@
     withDoc((n) => { n.color = { adj: { contrast: 0.3, structure: 0.4 }, filter: { id: 'nat-autumn', k: 0.7 } }; n.ops = [{ id: 'fx1', type: 'effect', fx: 'glow', s: 0.4, duo: 0 }]; n.frame = { type: 'white', pct: 0.05 }; n.layers = [D.newLayer('text', { x: 0.5, y: 0.2, size: 0.05, rot: 0, scale: 1, text: 'Подпись', color: '#fff', font: 0 })]; });
     const t = await A.saveTemplate('Осенний мой');
     ok((await PXDB.listTemplates()).some((x) => x.id === t.id), 'в IndexedDB');
-    click('[data-tab="templates"]'); click('[data-act="tcat"][data-v="mine"]'); ok($(`[data-act="tpl"][data-v="${t.id}"]`), 'в «Мои»');
+    tab('templates'); click('[data-act="tcat"][data-v="mine"]'); ok($(`[data-act="tpl"][data-v="${t.id}"]`), 'в «Мои»');
     const card = $(`[data-act="tpl"][data-v="${t.id}"]`); card.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); await sleep(560); card.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
     ok($('#tpl-name'), 'меню шаблона'); $('#tpl-name').value = 'Осень-2'; click('[data-mt="rename"]'); await sleep(80);
     ok(E.myT[0].name === 'Осень-2' && (await PXDB.listTemplates())[0].name === 'Осень-2', 'переименован');
@@ -396,27 +397,43 @@
   /* ===== интерфейс ===== */
   await test('Все вкладки открываются без ошибок', async () => {
     await A.openBlob(await jpeg(1600, 1200), 'filters', 'ui'); await settle();
-    for (const t of ['crop', 'filters', 'adjust', 'erase', 'effects', 'text', 'stickers', 'draw', 'frame', 'filters']) { click(`[data-tab="${t}"]`); await settle(); ok(E.tab === t && $('#panel').innerHTML.length > 20, t); }
+    for (const t of ['crop', 'filters', 'adjust', 'erase', 'effects', 'text', 'stickers', 'draw', 'frame', 'filters']) { tab(t); await settle(); ok(E.tab === t && $('#panel').innerHTML.length > 20, t); }
+  });
+  await test('Интерфейс: сетка 12 инструментов, вход, ✓ применяет, ✕ отменяет всё в инструменте', async () => {
+    tab(null); ok(E.tab === null && $('#tbar').hidden, 'сетка');
+    const tiles = $$('#panel .tl[data-tab]'); ok(tiles.length === 12 && tiles.every((b) => b.querySelector('svg')), 'плитки со значками');
+    click('#panel .tl[data-tab="adjust"]'); click('[data-act="adjgrp"][data-v="basic"]'); ok(E.tab === 'adjust' && !$('#tbar').hidden && $('#t-name').textContent === 'Настройка', 'экран инструмента');
+    ok($$('#panel .sg').length === 6 && $$('#panel .prm').length >= 10 && $$('#panel input[type=range]').length >= 1, 'разделы, параметры, ползунок');
+    click('[data-act="adjkey"][data-v="brightness"]'); input('[data-in="a:brightness"]', 30, true); near(E.doc.color.adj.brightness, 0.3, 1e-9);
+    ok($('#panel .prm.on.set i').textContent === '+30', 'значение на параметре');
+    click('[data-act="adjkey"][data-v="saturation"]'); input('[data-in="a:saturation"]', -20, true);
+    click('#t-no'); ok(E.tab === null && !E.doc.color.adj.brightness && !E.doc.color.adj.saturation, '✕ вернул всё');
+    click('#b-undo'); ok(E.doc.color.adj.brightness === 0.3, 'отмену ✕ можно вернуть через ↶');
+    tab('adjust'); click('[data-act="adjkey"][data-v="shadows"]'); input('[data-in="a:shadows"]', 25); ok(E.draft, 'черновик');
+    click('#t-ok'); ok(E.tab === null && !E.draft && E.doc.color.adj.shadows === 0.25, '✓ применил черновик');
+    ok($('#panel .tl[data-tab="adjust"]').classList.contains('dot'), 'точка «изменено» на плитке');
+    tab('erase'); ok(!$('#panel .pendbar'), 'нет старых кнопок «Применить»'); click('#t-no');
+    tab('filters');
   });
   await test('Фильтр и настройка: черновик, коммит, отмена и возврат', async () => {
     click('[data-act="fcat"][data-v="bw"]'); click('[data-act="filter"][data-v="bw"]'); ok(E.doc.color.filter.id === 'bw');
-    click('[data-tab="adjust"]'); click('[data-act="adjgrp"][data-v="basic"]'); click('[data-act="adjkey"][data-v="contrast"]');
+    tab('adjust'); click('[data-act="adjgrp"][data-v="basic"]'); click('[data-act="adjkey"][data-v="contrast"]');
     input('[data-in="a:contrast"]', 40); ok(E.draft && !E.doc.color.adj.contrast, 'пока черновик'); input('[data-in="a:contrast"]', 40, true); near(E.doc.color.adj.contrast, 0.4, 1e-9);
     const h = E.hist.i; click('#b-undo'); ok(!E.doc.color.adj.contrast); click('#b-redo'); ok(E.hist.i === h && E.doc.color.adj.contrast === 0.4);
     click('[data-act="autoenh"]'); ok(Object.keys(E.doc.color.adj).length >= 5);
   });
-  await test('Миниатюры фильтров отрисованы', async () => { click('[data-tab="filters"]'); await waitFor(() => $$('#thumbs canvas').every((c) => c.width === 136), 4000, 'миниатюры'); });
+  await test('Миниатюры фильтров отрисованы', async () => { tab('filters'); await waitFor(() => $$('#thumbs canvas').every((c) => c.width === 136), 4000, 'миниатюры'); });
   await test('Обрезка: пропорция 1:1, поворот, выпрямление, сброс', async () => {
-    click('[data-tab="crop"]'); await settle(); ok(!$('#crop').hidden, 'рамка обрезки видна');
+    tab('crop'); await settle(); ok(!$('#crop').hidden, 'рамка обрезки видна');
     click('[data-act="ratio"][data-v="2"]'); const c = E.doc.geo.crop, info = G.info(E.doc.geo, E.src.w, E.src.h); near(c.w * info.pw, c.h * info.ph, 2, '1:1');
     click('[data-act="rot-r"]'); ok(E.doc.geo.rot === 1);
     input('[data-in="straight"]', 12, true); ok(E.doc.geo.straighten === 12);
-    click('[data-tab="filters"]'); await settle(); const i2 = G.info(E.doc.geo, E.src.w, E.src.h); near(i2.gw, i2.gh, 2, 'кадр квадратный');
+    tab('filters'); await settle(); const i2 = G.info(E.doc.geo, E.src.w, E.src.h); near(i2.gw, i2.gh, 2, 'кадр квадратный');
     const ex = await A.exportNow({ format: 'jpeg' }); near(ex.width, ex.height, 2, 'экспорт квадратный');
-    click('[data-tab="crop"]'); click('[data-act="geo-reset"]'); ok(E.doc.geo.rot === 0 && E.doc.geo.crop.w === 1);
+    tab('crop'); click('[data-act="geo-reset"]'); ok(E.doc.geo.rot === 0 && E.doc.geo.crop.w === 1);
   });
   await test('Текст: добавить, перетащить, масштаб двумя пальцами, отмена', async () => {
-    click('[data-tab="text"]'); click('[data-act="add-text"]'); await settle();
+    tab('text'); click('[data-act="add-text"]'); await settle();
     const id = E.sel, L = () => D.findLayer(E.doc, id).layer; ok(L().kind === 'text');
     input('#txt', 'a</textarea><b>x</b> & "q"', true); ok(L().text.startsWith('a</textarea>'));
     click('[data-act="tg"][data-v="outline"]'); ok(L().outline && $('#txt').value === 'a</textarea><b>x</b> & "q"', 'спецсимволы');
@@ -432,12 +449,12 @@
     click('#b-undo'); near(L().scale, 1, 1e-9, 'отмена масштаба');
   });
   await test('Рисунок: штрих — отдельный слой, второй палец не рвёт штрих', async () => {
-    click('[data-tab="draw"]'); await settle(); const n0 = E.doc.layers.length;
+    tab('draw'); await settle(); const n0 = E.doc.layers.length;
     ptr('pointerdown', 0.2, 0.2, 1); ptr('pointermove', 0.3, 0.3, 1); ptr('pointermove', 0.4, 0.3, 1); ptr('pointerup', 0.4, 0.3, 1);
     ok(E.doc.layers.length === n0 + 1 && E.doc.layers[n0].kind === 'drawing' && E.doc.layers[n0].strokes[0].pts.length === 3, 'слой рисунка');
     ptr('pointerdown', 0.5, 0.5, 1); ptr('pointermove', 0.6, 0.6, 1); ptr('pointerup', 0.6, 0.6, 1);
     ok(E.doc.layers.length === n0 + 1 && E.doc.layers[n0].strokes.length === 2, 'тот же сеанс — тот же слой');
-    click('[data-tab="text"]'); click('[data-tab="draw"]');
+    tab('text'); tab('draw');
     ptr('pointerdown', 0.7, 0.2, 1); ptr('pointerup', 0.7, 0.2, 1); ok(E.doc.layers.length === n0 + 2, 'новый сеанс — новый слой');
   });
   await test('Слои: видимость, дублировать, объединить вниз и все, перетаскивание', async () => {
@@ -466,18 +483,18 @@
     const ex = await decode((await A.exportNow({ format: 'png' })).blob), q = px(ex, 200, 200); ok(q[0] < 120 && q[2] > 150, 'и на экспорте: ' + q);
   });
   await test('Эффект: превью, применить, стек, удалить', async () => {
-    click('[data-tab="effects"]'); click('[data-act="eff"][data-v="glitch"]'); ok(E.draft, 'черновик');
+    tab('effects'); click('[data-act="eff"][data-v="glitch"]'); ok(E.draft, 'черновик');
     click('#b-save'); await sleep(50); ok(!E.draft && E.doc.ops.some((o) => o.fx === 'glitch'), 'сохранение применяет черновик');
     await waitFor(() => $('#sv-share') || /Ошибка/.test(($('#sv-info') || {}).textContent || ''), 15000, 'экспорт'); ok($('#sv-share'), $('#sv-info').textContent);
     click('#sv-close');
-    click('[data-act="eff"][data-v="sketch"]'); input('[data-in="effs"]', 30); click('[data-act="draft-ok"]');
+    click('[data-act="eff"][data-v="sketch"]'); input('[data-in="effs"]', 30); A.applyDraft();
     ok(E.doc.ops.filter((o) => o.type === 'effect').length === 2, 'два эффекта в стеке');
     click('[data-act="eff-del"]'); ok(E.doc.ops.filter((o) => o.type === 'effect').length === 1, 'удалён');
   });
   await test('Рамка: применить и отменить', async () => {
-    click('[data-tab="frame"]'); click('[data-act="ftype"][data-v="polaroid"]'); input('[data-in="fpct"]', 8); click('[data-act="draft-ok"]');
+    tab('frame'); click('[data-act="ftype"][data-v="polaroid"]'); input('[data-in="fpct"]', 8); A.applyDraft();
     ok(E.doc.frame.type === 'polaroid'); const ex = await A.exportNow({ format: 'jpeg' }); ok(ex.height > ex.width, 'полароид вытянут вниз');
-    click('[data-act="ftype"][data-v="none"]'); click('[data-act="draft-no"]'); ok(E.doc.frame.type === 'polaroid', 'отмена черновика');
+    click('[data-act="ftype"][data-v="none"]'); A.cancelDraftUI(); ok(E.doc.frame.type === 'polaroid', 'отмена черновика');
   });
   await test('Сравнение (удержание) и шторка', async () => {
     const b = $('#b-cmp'); b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); ok(E.cmp); b.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); ok(!E.cmp);
@@ -514,18 +531,18 @@
     });
     await test('Модели: ретушь через интерфейс и экспорт', async () => {
       await A.openBlob(portrait, 'retouch', 'портрет'); await waitFor(() => E.an.faces && E.an.faces.length === 1 && $('#busy').hidden, 40000, 'лица');
-      input('[data-in="bp:smooth"]', 70); input('[data-in="bp:bigEyes"]', 40); click('[data-act="draft-ok"]');
+      click('[data-act="bpkey"][data-v="smooth"]'); input('[data-in="bp:smooth"]', 70); click('[data-act="bpkey"][data-v="bigEyes"]'); input('[data-in="bp:bigEyes"]', 40); A.applyDraft();
       ok(E.doc.ops.some((o) => o.type === 'retouch' && o.bp.smooth === 0.7)); const ex = await A.exportNow({ format: 'jpeg' }); ok(ex.width === E.src.w);
     });
     await test('Модели: «Улучшить лицо» и авто-ретушь в быстрой правке', async () => {
-      click('[data-tab="adjust"]'); click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="face"]'); click('[data-act="face-enh"]');
+      tab('adjust'); click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="face"]'); click('[data-act="face-enh"]');
       await waitFor(() => { const o = E.doc.ops.find((x) => x.type === 'retouch'); return o && o.bp.eyes >= 0.35 && $('#busy').hidden; }, 20000, 'улучшение лица');
       await A.openBlob(portrait, 'quick', 'портрет-быстро'); await settle();
       click('[data-act="quick"][data-v="face"]'); await waitFor(() => E.doc.ops.some((o) => o.quick) && $('#busy').hidden, 40000, 'авто-ретушь');
       input('[data-in="q:face"]', 40, true); const op = E.doc.ops.find((o) => o.quick); near(op.k, 0.4, 1e-9); near(op.bp.smooth, 0.24, 1e-6);
     });
     await test('Модели: маска человека, размытие и прозрачный фон', async () => {
-      click('[data-tab="bg"]'); await waitFor(() => E.an.personMask && $('#busy').hidden, 40000, 'маска');
+      tab('bg'); await waitFor(() => E.an.personMask && $('#busy').hidden, 40000, 'маска');
       click('[data-act="bg"][data-v="blur"]'); await waitFor(() => E.doc.ops.some((o) => o.type === 'bg') && $('#busy').hidden, 15000, 'фон');
       click('[data-act="bg"][data-v="transparent"]'); await waitFor(() => E.doc.ops.some((o) => o.mode === 'transparent') && $('#busy').hidden, 15000, 'прозрачный');
       const p = await decode((await A.exportNow({ format: 'png' })).blob); ok(px(p, 5, 5)[3] < 20, 'угол прозрачный'); ok(px(p, p.width / 2, Math.round(p.height * 0.3))[3] > 230, 'лицо непрозрачное');

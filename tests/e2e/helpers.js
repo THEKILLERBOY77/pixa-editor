@@ -74,7 +74,14 @@ async function openPhoto(page, file, card = 'quick') {
   await page.locator('#editor').waitFor({ state: 'visible', timeout: 120_000 });
   await page.waitForFunction(() => window.PXApp && PXApp.E.src && document.querySelector('#view').width > 0 && document.querySelector('#busy').hidden, null, { timeout: 120_000 });
   // «Редактировать» сначала открывает экран быстрой правки
-  if (card === 'quick') { await page.locator('[data-act="quick-done"]').click(); await page.waitForFunction(() => PXApp.E.tab === 'filters'); }
+  if (card === 'quick') { await page.locator('#t-ok').tap(); await page.waitForFunction(() => PXApp.E.tab === null); }
+}
+
+// Открыть инструмент как пользователь: ✓ (если внутри другого инструмента), затем плитка в сетке
+async function tool(page, t) {
+  if (await page.evaluate(() => PXApp.E.tab !== null)) { await page.locator('#t-ok').tap(); await page.waitForFunction(() => PXApp.E.tab === null); }
+  await page.locator(`#panel .tl[data-tab="${t}"]`).tap();
+  await page.waitForFunction((x) => PXApp.E.tab === x, t);
 }
 
 // Нажать «Сохранить» и дождаться результата. Возвращает [ширина, высота] из строки результата.
@@ -85,4 +92,4 @@ async function saveAndGetSize(page) {
   return [+m[1], +m[2]];
 }
 
-module.exports = { makeJpeg, withOrientation, fixture, watchErrors, openPhoto, saveAndGetSize, IOS_LIMITS };
+module.exports = { makeJpeg, withOrientation, fixture, watchErrors, openPhoto, saveAndGetSize, IOS_LIMITS, tool };

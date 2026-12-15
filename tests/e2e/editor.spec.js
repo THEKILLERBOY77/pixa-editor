@@ -1,6 +1,6 @@
 // Сценарии пользователя в редакторе (WebKit, iPhone 15 Pro, с эмуляцией лимитов canvas Safari iOS).
 const { test, expect } = require('@playwright/test');
-const { makeJpeg, withOrientation, fixture, watchErrors, openPhoto, saveAndGetSize, IOS_LIMITS } = require('./helpers');
+const { makeJpeg, withOrientation, fixture, watchErrors, openPhoto, saveAndGetSize, IOS_LIMITS, tool } = require('./helpers');
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(IOS_LIMITS); });
 const go = (page) => page.goto('index.html?nosw');
@@ -9,9 +9,10 @@ test('открыть фото, фильтр, настройка, сохрани�
   const errors = watchErrors(page);
   const file = fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200));
   await go(page); await openPhoto(page, file);
+  await tool(page, 'filters');
   await page.locator('[data-act="fcat"][data-v="cinema"]').click();
   await page.locator('[data-act="filter"][data-v="film"]').click();
-  await page.locator('[data-tab="adjust"]').click();
+  await tool(page, 'adjust');
   await page.locator('[data-act="autoenh"]').click();
   expect(await saveAndGetSize(page)).toEqual([1600, 1200]);
   const canShare = await page.evaluate(() => !!(navigator.canShare && navigator.canShare({ files: [new File([new Blob(['x'])], 'a.jpg', { type: 'image/jpeg' })] })));
@@ -30,23 +31,31 @@ test('EXIF-ориентация 6 (портрет с iPhone) — кадр пов
   expect(await saveAndGetSize(page)).toEqual([1200, 1600]);
 });
 
-test('все вкладки открываются на тач-устройстве без ошибок', async ({ page }) => {
+test('все инструменты открываются из сетки на тач-устройстве, ✓ и ✕ возвращают к сетке', async ({ page }) => {
   const errors = watchErrors(page);
   const file = fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200));
   await go(page); await openPhoto(page, file);
-  for (const t of ['crop', 'filters', 'adjust', 'erase', 'effects', 'text', 'stickers', 'draw', 'frame']) {
-    await page.locator(`[data-tab="${t}"]`).tap();
-    await expect(page.locator(`[data-tab="${t}"]`)).toHaveClass(/on/);
+  await expect(page.locator('#panel .tl[data-tab]')).toHaveCount(12);
+  for (const t of ['templates', 'filters', 'adjust', 'crop', 'effects', 'text', 'draw', 'erase', 'frame', 'stickers']) {
+    await page.locator(`#panel .tl[data-tab="${t}"]`).tap();
+    await expect(page.locator('#tbar')).toBeVisible();
+    await expect(page.locator('#panel .tl')).toHaveCount(0);
+    await page.locator(t.length % 2 ? '#t-ok' : '#t-no').tap();
+    await expect(page.locator('#panel .tl[data-tab]')).toHaveCount(12);
   }
+  // все плитки видны целиком без прокрутки, кнопки на фото не перекрывают панель
+  const fit = await page.evaluate(() => { const p = document.querySelector('#panel').getBoundingClientRect(); return [...document.querySelectorAll('#panel .tl')].every((b) => { const r = b.getBoundingClientRect(); return r.top >= p.top && r.bottom <= p.bottom + 0.5 && r.height >= 44; }); });
+  expect(fit).toBe(true);
   expect(errors).toEqual([]);
 });
 
 test('проект сохраняется и полностью восстанавливается после перезапуска', async ({ page }) => {
   const file = fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200));
   await go(page); await openPhoto(page, file);
+  await tool(page, 'filters');
   await page.locator('[data-act="fcat"][data-v="dark"]').click();
   await page.locator('[data-act="filter"][data-v="noir"]').click();
-  await page.locator('[data-tab="text"]').tap();
+  await tool(page, 'text');
   await page.locator('[data-act="add-text"]').click();
   await page.evaluate(() => PXApp.saveProject());
   await page.reload();
@@ -74,6 +83,7 @@ test('экспорт 12 Мп (4032×3024) в оригинальном разре
   test.setTimeout(240_000);
   const file = fixture('photo-4032x3024.jpg', () => makeJpeg(4032, 3024, 90));
   await go(page); await openPhoto(page, file);
+  await tool(page, 'filters');
   await page.locator('[data-act="filter"][data-v="vivid"]').click();
   expect(await saveAndGetSize(page)).toEqual([4032, 3024]);
   expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
@@ -83,11 +93,12 @@ test('экспорт 48 Мп (8064×6048) в оригинальном разре
   test.setTimeout(300_000);
   const file = fixture('photo-8064x6048.jpg', () => makeJpeg(8064, 6048, 90));
   await go(page); await openPhoto(page, file);
+  await tool(page, 'filters');
   await page.locator('[data-act="fcat"][data-v="cinema"]').click();
   await page.locator('[data-act="filter"][data-v="film"]').click();
-  await page.locator('[data-tab="effects"]').tap();
+  await tool(page, 'effects');
   await page.locator('[data-act="eff"][data-v="glow"]').click();
-  await page.locator('[data-act="draft-ok"]').click();
+  await page.locator('#t-ok').tap();
   const t0 = Date.now();
   expect(await saveAndGetSize(page)).toEqual([8064, 6048]);
   test.info().annotations.push({ type: 'export-48mp', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
@@ -125,6 +136,7 @@ test('импорт .cube через выбор файла сохраняется
   const cubeFile = fixture('cool-test.cube', () => { let t = 'TITLE "Холодный файл"\nLUT_3D_SIZE 17\n'; for (let b = 0; b < 17; b++) for (let g = 0; g < 17; g++) for (let r = 0; r < 17; r++) t += `${(r / 16 * 0.85).toFixed(4)} ${(g / 16).toFixed(4)} ${Math.min(1, b / 16 * 1.2).toFixed(4)}\n`; return Buffer.from(t); });
   const file = fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200));
   await go(page); await openPhoto(page, file);
+  await tool(page, 'filters');
   await page.locator('[data-act="fcat"][data-v="mine"]').click();
   const chooser = page.waitForEvent('filechooser');
   await page.locator('[data-act="cube-import"]').click();
@@ -138,7 +150,7 @@ test('импорт .cube через выбор файла сохраняется
   await page.waitForFunction(() => PXApp.E.src && PXApp.E.doc.color.filter.id.startsWith('cube:'));
   expect(await saveAndGetSize(page)).toEqual([1600, 1200]);
   await page.locator('#sv-close').click();
-  await page.locator('[data-tab="templates"]').tap();
+  await tool(page, 'templates');
   await page.locator('[data-act="tcat"][data-v="holiday"]').click();
   await page.locator('[data-act="tpl"][data-v="t-newyear"]').click();
   await page.waitForFunction(() => PXApp.E.doc.frame.type === 'polaroid' && PXApp.E.doc.layers.some((l) => l.text === 'С Новым годом!'));
