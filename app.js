@@ -57,8 +57,6 @@
   const COLORS = ['#ffffff', '#000000', '#ff3b5c', '#ffd60a', '#30d158', '#0a84ff', '#bf5af2', '#ff9f0a', '#c8f53d', '#ff6ec7'];
   // 24 готовых цвета палитры (рисунок, текст)
   const PALETTE = ['#ffffff', '#000000', '#8e8e93', '#2b2b2b', '#ff3b5c', '#ff6b6b', '#f783ac', '#ff6ec7', '#bf5af2', '#5e5ce6', '#3b5bdb', '#0a84ff', '#64d2ff', '#20c997', '#30d158', '#c8f53d', '#ffe066', '#ffd60a', '#ff9f0a', '#e8590c', '#a0522d', '#e9d8c4', '#ffadad', '#bdb2ff'];
-  const LIPS = [['Нюд', '#c98a7a'], ['Роза', '#e0607e'], ['Красная', '#c8102e'], ['Коралл', '#ff6f61'], ['Вишня', '#8b1a3a'], ['Фиолет', '#9b3d7a']];
-  const BP = [['smooth', 'Гладкая кожа'], ['whiten', 'Осветлить кожу'], ['slim', 'Овал лица'], ['bigEyes', 'Размер глаз'], ['eyes', 'Блеск глаз'], ['teeth', 'Белые зубы'], ['lips', 'Помада']];
   const BGCOLORS = ['#ffffff', '#000000', '#f2f2f2', '#ff4d6d', '#ff9f0a', '#ffd43b', '#51cf66', '#20c997', '#4dabf7', '#3b5bdb', '#9775fa', '#f783ac', '#e9d8c4', '#2b2b2b'];
   const BGFILL = [['#ffffff'], ['#000000'], ['#ff4d6d'], ['#4dabf7'], ['#51cf66'], ['#ffd43b'], ['#ff9a9e', '#fad0c4'], ['#a18cd1', '#fbc2eb'], ['#0f2027', '#2c5364']];
   const BLENDS = [['source-over', 'Обычный'], ['multiply', 'Умножение'], ['screen', 'Экран'], ['overlay', 'Перекрытие'], ['soft-light', 'Мягкий свет'], ['hard-light', 'Жёсткий свет'], ['vivid-light', 'Яркий свет'],
@@ -68,10 +66,10 @@
 
   /* ================= состояние ================= */
   const E = {
-    proj: null, src: null, srcBlob: null, an: { faces: undefined, personMask: null, maskBlob: null },
+    proj: null, src: null, srcBlob: null, an: { faces: undefined, poses: undefined, personMask: null, maskBlob: null },
     doc: null, hist: null, draft: null, tab: 'filters', sel: null, P: null,
     fcat: 'popular', tcat: 'foryou', fprefs: { favs: [], order: null, hidden: [] }, clip: null, myT: [], thumbCache: new Map(),
-    adjGroup: 'basic', adjKey: 'exposure', visTool: 'points', colTool: 'hsl', hslSel: 0, gradeZone: 'sh', curveCh: 'rgb', ptSel: -1, adjMode: null, quickSel: 'auto', lip: 0, brush: { kind: 'brush', mode: 'pen', color: '#ff3b5c', size: 0.012, op: 1, pat: 'flake', patCat: 'winter', tint: false, tpre: 'love', font: 'pacifico', txt: '' }, txtTab: 'tpl', tplCat: 'pop', fontCat: 'sans', pickColor: null, recent: [], eraseSize: 0.04, erase: [], drawLayer: null,
+    adjGroup: 'basic', adjKey: 'exposure', visTool: 'points', colTool: 'hsl', hslSel: 0, gradeZone: 'sh', curveCh: 'rgb', ptSel: -1, adjMode: null, quickSel: 'auto', rtSeg: 'looks', rtFace: 0, rtAll: false, rtSub: 'shape', rtFk: {}, rtAuto: 'auto', rtMk: 'lipstick', rtBody: 0, rtBk: 'waist', rtBrush: { m: 'smooth', size: 0.05, k: 0.7, c: '#b9825a' }, brush: { kind: 'brush', mode: 'pen', color: '#ff3b5c', size: 0.012, op: 1, pat: 'flake', patCat: 'winter', tint: false, tpre: 'love', font: 'pacifico', txt: '' }, txtTab: 'tpl', tplCat: 'pop', fontCat: 'sans', pickColor: null, recent: [], eraseSize: 0.04, erase: [], drawLayer: null,
     effDraft: null, effCat: 'blur', effParam: 's', effMaskOn: false, effBrush: 0.06, rmMode: 'brush', rmNeg: false, rmTol: 0.25, rmWand: [], rmPerson: false, rmSel: null, stampSrc: null, stampD: null, stampSoft: 0.5, patch: null, cloneId: null, mosStyle: 'pixel', mosShape: 'brush', mosS: 0.4, mosId: null, mosRect: null, liqTool: 'warp', liqSize: 0.08, liqK: 0.5, liqId: null, liqTarget: 'photo', cut: null, bgCat: 'color', bgSub: 'person', ovMask: false, ovNeg: true, ovBrush: 0.06, view: { z: 1, x: 0, y: 0 }, cmp: false, split: null,
     prefs: { quality: 'original', format: 'auto', jpegQ: 100 },
   };
@@ -152,6 +150,7 @@
     if (!E.P || E.cmp) return;
     const k = view.width / Math.max(1, view.getBoundingClientRect().width); // px холста на px экрана
     if (E.tab === 'erase') drawEraseUI(k);
+    if (E.tab === 'retouch') drawRetouchUI(k);
     const eop = E.tab === 'effects' && E.effMaskOn ? effOp() : null, strokes = E.tab === 'erase' ? (E.rmMode === 'brush' ? E.erase : []) : eop && eop.mask ? eop.mask.strokes : [];
     if (strokes.length) {
       uctx.save(); uctx.strokeStyle = uctx.fillStyle = E.tab === 'erase' ? 'rgba(255,60,90,.55)' : eop.mask.mode === 'erase' ? 'rgba(255,60,90,.4)' : 'rgba(200,245,61,.4)'; uctx.lineCap = uctx.lineJoin = 'round';
@@ -378,16 +377,57 @@
       return groups + `<div class="scroll">${tools.map(([k, n]) => prm(k, n, E.colTool === k, colOn[k] ? 1 : 0, 'coltool', colOn[k] ? '✓' : '•')).join('')}</div><div class="pp">${body}</div>`;
     },
     retouch() {
-      if (E.facesBusy) return `<p class="note pp">Ищу лица…</p>`;
-      if (E.faceErr) return `<div class="pp"><p class="note">Не удалось загрузить модель лица: ${esc(E.faceErr)}. При первом запуске нужен интернет.</p><button class="chip" data-act="faces-retry">Повторить</button></div>`;
-      if (E.an.faces === undefined) return `<div class="pp"><button class="chip on" data-act="faces-retry">Найти лица</button></div>`;
-      if (!E.an.faces.length) return `<p class="note pp">Лицо не найдено. Лучше всего работает с лицом крупным планом.</p>`;
-      const op = opOf(cur(), 'retouch'), bp = (op && op.bp) || {};
-      const key = BP.some((x) => x[0] === E.bpKey) ? E.bpKey : BP[0][0], nm = BP.find((x) => x[0] === key)[1];
-      return `<div class="scroll">${BP.map(([k, n]) => prm(k, n, key === k, bp[k] || 0, 'bpkey')).join('')}</div>
-      <div class="pp">${sl(nm, 'bp:' + key, 0, 100, (bp[key] || 0) * 100).replace('class="sl"', 'class="sl big"')}</div>
-      ${key === 'lips' ? swatches(LIPS.map((l) => l[1]), LIPS[E.lip][1], 'lipcol') : ''}
-      <div class="pp"><p class="note">Найдено лиц: ${E.an.faces.length}.</p>${opOf(cur(), 'retouch') ? '<button class="chip" data-act="retouch-off">Убрать ретушь</button>' : ''}</div>`;
+      const RT = PXRetouch, seg = E.rtSeg, nf = (E.an.faces || []).length;
+      const head = segs([['looks', 'Образы'], ['auto', 'Авто'], ['face', 'Лицо'], ['makeup', 'Макияж'], ['brush', 'Кисть'], ['body', 'Тело']], seg, 'rtseg');
+      const op = rtRead(cur()), foot = (x) => `<div class="row pp">${x}${op.has ? '<button class="chip" data-act="retouch-off">Убрать ретушь</button>' : ''}</div>`;
+      if (seg === 'brush') {
+        const b = E.rtBrush, n = op.strokes.length;
+        const tips = { smooth: 'Проведите по коже — сгладит, сохранив текстуру.', spot: 'Коснитесь прыща или пятна — исчезнет.', wrinkle: 'Проведите по морщинам.', bags: 'Проведите под глазами.', shine: 'Проведите по блестящим местам.', teeth: 'Проведите по зубам.', eyes: 'Проведите по глазам.', tan: 'Проведите по коже — добавит загар или тон.', erase: 'Проведите там, где ретушь кистью не нужна.' };
+        return head + `<div class="scroll">${RT.BRUSH.map(([k, nm]) => prm(k, nm, b.m === k, 0, 'rtbm', '•')).join('')}</div>
+        <div class="pp">${sl('Размер', 'rt:bsize', 2, 30, b.size * 200)}${b.m !== 'spot' && b.m !== 'erase' ? sl('Сила', 'rt:bk', 5, 100, b.k * 100) : ''}</div>
+        ${b.m === 'tan' ? swatchesC(RT.MK.tone[2].map((x) => x[1]), b.c, 'rtbc') : ''}
+        <p class="note pp">${tips[b.m]}</p>` + foot(n ? `<button class="chip" data-act="rtbundo">↶ Мазок</button><button class="chip" data-act="rtbclear">Стереть мазки (${n})</button>` : '');
+      }
+      if (seg === 'body') {
+        if (E.poseBusy) return head + '<p class="note pp">Ищу фигуру…</p>';
+        if (E.poseErr) return head + `<div class="pp"><p class="note">Не удалось запустить модель фигуры: ${esc(E.poseErr)}</p><button class="chip" data-act="pose-retry">Повторить</button></div>`;
+        if (E.an.poses === undefined) return head + '<div class="pp"><button class="chip on" data-act="pose-retry">Найти фигуру</button></div>';
+        const ps = E.an.poses; if (!ps.length) return head + '<p class="note pp">Фигура не найдена. Нужен человек в полный рост или по пояс.</p>' + foot('');
+        const bi = Math.min(E.rtBody, ps.length - 1), Q = ps[bi].map((q) => [q.x, q.y, q.v]), bd = op.bodies[bi] || {};
+        const key = RT.BODY.some((x) => x[0] === E.rtBk) ? E.rtBk : 'waist', nm = RT.BODY.find((x) => x[0] === key)[1], okk = RT.poseOk(Q, key);
+        return head + (ps.length > 1 ? `<div class="scroll">${ps.map((_, i) => `<button class="chip ${i === bi ? 'on' : ''}" data-act="rtbody" data-v="${i}">Человек ${i + 1}</button>`).join('')}</div>` : '')
+          + `<div class="scroll">${RT.BODY.map(([k, n]) => prm(k, n, key === k, bd[k] || 0, 'rtbk', RT.poseOk(Q, k) ? undefined : '—')).join('')}</div>
+          <div class="pp">${okk ? sl(nm, 'rt:b:' + key, -100, 100, (bd[key] || 0) * 100).replace('class="sl"', 'class="sl big"') : '<p class="note">Эта часть тела плохо видна на фото — настройка недоступна.</p>'}</div>`
+          + (ps.length > 1 ? '<p class="note pp">Коснитесь человека на фото, чтобы выбрать.</p>' : '') + foot(`<button class="chip" data-act="rtbodyreset">Сбросить фигуру</button>`);
+      }
+      if (E.facesBusy) return head + `<p class="note pp">Ищу лица…</p>`;
+      if (E.faceErr) return head + `<div class="pp"><p class="note">Не удалось запустить модель лица: ${esc(E.faceErr)}</p><button class="chip" data-act="faces-retry">Повторить</button></div>`;
+      if (E.an.faces === undefined) return head + `<div class="pp"><button class="chip on" data-act="faces-retry">Найти лица</button></div>`;
+      if (!nf) return head + `<p class="note pp">Лицо не найдено. Лучше всего работает с лицом крупным планом. Кисть и «Тело» работают и без лица.</p>`;
+      const fi = Math.min(E.rtFace, nf - 1), p = op.per[fi] || {}, ef = RT.eff(p);
+      const faceRow = nf > 1 ? `<div class="scroll"><button class="chip ${E.rtAll ? 'on' : ''}" data-act="rtall">Все лица</button>${E.an.faces.map((_, i) => `<button class="chip ${!E.rtAll && i === fi ? 'on' : ''}" data-act="rtface" data-v="${i}">Лицо ${i + 1}${RT.used(op.per[i]) ? ' •' : ''}</button>`).join('')}</div>` : '';
+      const big = (h) => h.replace('class="sl"', 'class="sl big"');
+      let body = '';
+      if (seg === 'looks') {
+        const lk = p.look && RT.LOOK[p.look.id] ? p.look : null;
+        body = `<div class="scroll">${prm('none', 'Нет', !lk, 0, 'rtlook', '∅')}${RT.LOOKS.map(([k, n]) => prm(k, n, lk && lk.id === k, lk && lk.id === k ? lk.k : 0, 'rtlook')).join('')}</div>
+        <div class="pp">${lk ? big(sl('Сила образа', 'rt:lookk', 0, 100, lk.k * 100)) : '<p class="note">Образ — готовое сочетание ретуши и макияжа. Детали можно донастроить в «Лицо» и «Макияж».</p>'}</div>`;
+      } else if (seg === 'auto') {
+        const list = [['auto', 'Авто-ретушь']].concat(RT.TOUCH), key = list.some((x) => x[0] === E.rtAuto) ? E.rtAuto : 'auto', nm = list.find((x) => x[0] === key)[1];
+        body = `<div class="scroll">${list.map(([k, n]) => prm(k, n, key === k, p[k] || 0, 'rtauto')).join('')}</div><div class="pp">${big(sl(nm, 'rt:' + key, 0, 100, (p[key] || 0) * 100))}</div>`;
+      } else if (seg === 'face') {
+        const grp = RT.FACE.find((g) => g[0] === E.rtSub) || RT.FACE[0], list = grp[2], key = list.some((x) => x[0] === E.rtFk[grp[0]]) ? E.rtFk[grp[0]] : list[0][0], nm = list.find((x) => x[0] === key)[1], bip = RT.WARP.has(key);
+        body = segs(RT.FACE.map((g) => [g[0], g[1]]), grp[0], 'rtsub') + `<div class="scroll">${list.map(([k, n]) => prm(k, n, key === k, p[k] || 0, 'rtfk')).join('')}</div>
+        <div class="pp">${big(sl(nm, 'rt:' + key, bip ? -100 : 0, 100, (p[key] || 0) * 100))}</div>`;
+      } else if (seg === 'makeup') {
+        const it = RT.MK[E.rtMk] ? E.rtMk : 'lipstick', m = RT.MK[it], cm = ef.mk[it];
+        body = `<div class="scroll">${RT.MAKEUP.map(([k, n]) => prm(k, n, it === k, ef.mk[k] ? ef.mk[k].k : 0, 'rtmk')).join('')}</div>`
+          + swatchesC(m[2].map((x) => x[1]), cm ? cm.c : null, 'rtmkc')
+          + `<div class="pp">${cm ? big(sl(m[1] + ' — сила', 'rt:mk', 0, 100, cm.k * 100)) : '<p class="note">Выберите оттенок.</p>'}</div>`
+          + (it === 'lipstick' && cm ? segs([['satin', 'Сатин'], ['matte', 'Матовая'], ['gloss', 'Глянец']], cm.finish || 'satin', 'rtfin') : '')
+          + (cm ? `<div class="row pp"><button class="chip" data-act="rtmkoff">Убрать: ${m[1].toLowerCase()}</button></div>` : '');
+      }
+      return head + faceRow + body + (nf > 1 ? '<p class="note pp">Коснитесь лица на фото, чтобы выбрать его.</p>' : '') + foot(RT.used(p) ? '<button class="chip" data-act="rtreset">Сбросить лицо</button>' : '');
     },
     erase() {
       const modes = [['brush', 'Кисть'], ['wand', 'Палочка'], ['spot', 'Точка'], ['stamp', 'Штамп'], ['patch', 'Заплатка'], ['mosaic', 'Мозаика']];
@@ -665,7 +705,7 @@
     E.tab = t; E.toolStart = E.doc; E.cratioSel = 0; E.ptSel = -1; setAdjMode();
     if (t === 'templates') for (const k of [...E.thumbCache.keys()]) if (!k.includes('|f|') && !k.includes('|e|')) E.thumbCache.delete(k);
     renderPanel(); render();
-    if (t === 'retouch') ensureFaces();
+    if (t === 'retouch') { if (E.rtSeg === 'body') ensurePose().then(ensureFaces); else ensureFaces(); }
     if (t === 'bg') { const op = opOf(E.doc, 'bg'); E.bgSub = op && op.mask ? 'cut' : cutLayers().length ? 'cut' : 'person'; if (E.bgSub === 'person') ensureMask(); }
     if (t === 'bg' && E.bgCat === 'tex') drawBgThumbs();
   }
@@ -904,6 +944,13 @@
     catch (e) { console.error(e); E.faceErr = e.message || String(e); }
     finally { E.facesBusy = false; busy(false); if (E.tab === 'retouch') renderPanel(); }
   }
+  async function ensurePose() {
+    if (E.an.poses !== undefined || E.poseBusy) return;
+    E.poseBusy = true; E.poseErr = null; renderPanel(); busy(true, 'Ищу фигуру (первый раз модель ~9 МБ)…');
+    try { E.an.poses = await PX.beauty.detectPose(E.src.proxy); scheduleSave(); }
+    catch (e) { console.error(e); E.poseErr = e.message || String(e); }
+    finally { E.poseBusy = false; busy(false); if (E.tab === 'retouch') { renderPanel(); drawUI(); } }
+  }
   async function ensureMask() {
     if (E.an.personMask || E.maskBusy) return E.an.personMask;
     E.maskBusy = true; renderPanel(); busy(true, 'Загружаю модель (первый раз ~1 МБ)…');
@@ -1066,7 +1113,25 @@
     switch (b.dataset.act) {
       case 'draft-ok': commit(); return renderPanel();
       case 'draft-no': cancelDraft(); return renderPanel();
-      case 'bpkey': E.bpKey = v; return renderPanel();
+      case 'rtseg': E.rtSeg = v; if (v === 'body') ensurePose(); if (v !== 'brush' && v !== 'body') ensureFaces(); renderPanel(); return drawUI();
+      case 'rtface': E.rtFace = +v; E.rtAll = false; renderPanel(); return drawUI();
+      case 'rtall': E.rtAll = !E.rtAll; renderPanel(); return drawUI();
+      case 'rtsub': E.rtSub = v; return renderPanel();
+      case 'rtfk': E.rtFk[E.rtSub] = v; return renderPanel();
+      case 'rtauto': E.rtAuto = v; if (!rtFaceVal(v)) rtEdit((pp) => { pp[v] = v === 'auto' ? 0.7 : 0.5; }); return renderPanel();
+      case 'rtlook': rtEdit((pp) => { if (v === 'none') delete pp.look; else { pp.look = { id: v, k: pp.look && pp.look.k ? pp.look.k : 0.8 }; for (const it in pp.mk || {}) if (!(pp.mk[it] && pp.mk[it].k > 0)) delete pp.mk[it]; } }); return renderPanel();
+      case 'rtmk': { E.rtMk = v; const m = PXRetouch.MK[v]; if (!PXRetouch.eff(rtFaceP(cur())).mk[v]) rtEdit((pp) => { pp.mk = Object.assign({}, pp.mk, { [v]: { c: m[2][0][1], k: m[3] } }); }); return renderPanel(); }
+      case 'rtmkc': { const it = E.rtMk, m = PXRetouch.MK[it]; rtEdit((pp) => { const was = PXRetouch.eff(pp).mk[it]; pp.mk = Object.assign({}, pp.mk, { [it]: Object.assign({}, pp.mk && pp.mk[it], { c: v, k: was ? was.k : m[3] }) }); }); return renderPanel(); }
+      case 'rtfin': rtEdit((pp) => { const was = PXRetouch.eff(pp).mk.lipstick; if (was) pp.mk = Object.assign({}, pp.mk, { lipstick: Object.assign({}, pp.mk && pp.mk.lipstick, { c: was.c, k: was.k, finish: v }) }); }); return renderPanel();
+      case 'rtmkoff': rtEdit((pp) => { pp.mk = Object.assign({}, pp.mk, { [E.rtMk]: { k: 0 } }); }); return renderPanel();
+      case 'rtreset': rtEdit((pp) => { for (const k of Object.keys(pp)) delete pp[k]; }); return renderPanel();
+      case 'rtbm': E.rtBrush.m = v; return renderPanel();
+      case 'rtbc': E.rtBrush.c = v; return renderPanel();
+      case 'rtbundo': case 'rtbclear': { const n = D.clone(E.doc), op = rtOp(n); if (op) { if (b.dataset.act === 'rtbundo') op.strokes.pop(); else op.strokes = []; rtClean(n); setDoc(n); } return renderPanel(); }
+      case 'rtbody': E.rtBody = +v; renderPanel(); return drawUI();
+      case 'rtbk': E.rtBk = v; return renderPanel();
+      case 'rtbodyreset': { const n = D.clone(E.doc), op = rtOp(n); if (op) { op.bodies[E.rtBody] = {}; rtClean(n); setDoc(n); } return renderPanel(); }
+      case 'pose-retry': E.an.poses = undefined; E.poseErr = null; return ensurePose();
       // обрезка
       case 'ratio': return setRatio(+v);
       // быстрая правка
@@ -1105,8 +1170,7 @@
       case 'wb-pick': E.adjMode = E.adjMode === 'wb' ? null : 'wb'; drawUI(); return renderPanel();
       // ретушь
       case 'faces-retry': E.an.faces = undefined; E.faceErr = null; return ensureFaces();
-      case 'lipcol': E.lip = LIPS.findIndex((l) => l[1] === v); setDraft((dd) => { const op = retouchOp(dd); op.lipColor = U.hex2rgb(v); if (!op.bp.lips) op.bp.lips = 0.6; }, { fast: true }); return renderPanel();
-      case 'retouch-off': { const n = D.clone(E.doc); n.ops = n.ops.filter((o) => o.type !== 'retouch'); setDoc(n); return renderPanel(); }
+      case 'retouch-off': { const n = D.clone(E.doc); n.ops = n.ops.filter((o) => o.type !== 'retouch' || o.quick); setDoc(n); return renderPanel(); }
       // удаление
       case 'rmmode': if (E.draft) commit(); rmReset(); E.rmMode = v; renderPanel(); return drawUI();
       case 'rmneg': E.rmNeg = !E.rmNeg; return renderPanel();
@@ -1276,7 +1340,52 @@
       case 'ffill': setDraft((dd) => { dd.frame.fill = v; if (v === 'grad' && !dd.frame.color2) dd.frame.color2 = '#000000'; }); return renderPanel();
     }
   });
-  function retouchOp(dd) { let op = opOf(dd, 'retouch'); if (!op) { op = { id: D.uid('T'), type: 'retouch', bp: {}, lipColor: U.hex2rgb(LIPS[E.lip][1]) }; dd.ops.push(op); } return op; }
+  // Ретушь: одна операция на фото (кроме быстрой «Авто-ретуши»): per — по лицам, bodies — по фигурам, strokes — мазки кисти
+  function rtOp(dd, make) {
+    let op = dd.ops.find((o) => o.type === 'retouch' && !o.quick);
+    if (!op && make) { op = { id: D.uid('T'), type: 'retouch', per: [], bodies: [], strokes: [] }; dd.ops.push(op); }
+    if (op && !op.per) { const N = PXRetouch.norm(op, (E.an.faces || []).length); op.per = JSON.parse(JSON.stringify(N.per)); delete op.bp; delete op.lipColor; delete op.p; }
+    if (op) { op.bodies = op.bodies || []; op.strokes = op.strokes || []; }
+    return op;
+  }
+  function rtRead(d) { const op = d.ops.find((o) => o.type === 'retouch' && !o.quick); const N = op ? PXRetouch.norm(op, (E.an.faces || []).length) : { per: [], bodies: [], strokes: [] }; N.has = !!op; return N; }
+  const rtFaceP = (d) => rtRead(d).per[Math.min(E.rtFace, Math.max(0, (E.an.faces || []).length - 1))] || {};
+  const rtFaceVal = (k) => rtFaceP(cur())[k] || 0;
+  // правка параметров выбранного лица (или всех лиц)
+  function rtEach(dd, fn) {
+    const op = rtOp(dd, true), nf = (E.an.faces || []).length;
+    const ids = E.rtAll ? [...Array(nf).keys()] : [Math.min(E.rtFace, Math.max(0, nf - 1))];
+    for (const i of ids) { op.per[i] = op.per[i] || {}; fn(op.per[i]); }
+    for (let i = 0; i < nf; i++) if (!op.per[i]) op.per[i] = null;
+  }
+  function rtEdit(fn) { if (!(E.an.faces || []).length) return; const n = D.clone(E.draft || E.doc); rtEach(n, fn); rtClean(n); E.draft = null; setDoc(n); }
+  // убрать пустую операцию
+  function rtClean(dd) { const op = dd.ops.find((o) => o.type === 'retouch' && !o.quick); if (op && op.per && !op.per.some((x) => PXRetouch.used(x)) && !op.bodies.some((x) => x && Object.values(x).some(Boolean)) && !op.strokes.length) dd.ops = dd.ops.filter((o) => o !== op); }
+  function rtInput(key, v) {
+    if (key === 'bsize') { E.rtBrush.size = v / 200; return; }
+    if (key === 'bk') { E.rtBrush.k = v / 100; return; }
+    if (key.startsWith('b:')) { const k = key.slice(2); return setDraft((d) => { const op = rtOp(d, true); op.bodies[E.rtBody] = Object.assign({}, op.bodies[E.rtBody], { [k]: v / 100 }); for (let i = 0; i < op.bodies.length; i++) if (!op.bodies[i]) op.bodies[i] = null; }, { fast: true }); }
+    if (key === 'lookk') return setDraft((d) => rtEach(d, (pp) => { if (pp.look) pp.look.k = v / 100; }), { fast: true });
+    if (key === 'mk') return setDraft((d) => rtEach(d, (pp) => { const it = E.rtMk, was = PXRetouch.eff(pp).mk[it] || { c: PXRetouch.MK[it][2][0][1] }; pp.mk = Object.assign({}, pp.mk, { [it]: Object.assign({ c: was.c }, was.finish ? { finish: was.finish } : {}, pp.mk && pp.mk[it], { k: v / 100 }) }); }), { fast: true });
+    setDraft((d) => rtEach(d, (pp) => { pp[key] = v / 100; }), { fast: true });
+  }
+  // касание фото во вкладке «Ретушь»: выбрать лицо или человека
+  function rtPick(u, v) {
+    const asp = E.src.h / E.src.w;
+    if (E.rtSeg === 'body') { const i = PXRetouch.poseAt(E.an.poses, u, v, asp); if (i >= 0 && i !== E.rtBody) { E.rtBody = i; renderPanel(); drawUI(); } return; }
+    const i = PXRetouch.faceAt(E.an.faces, u, v, asp); if (i >= 0 && (i !== E.rtFace || E.rtAll)) { E.rtFace = i; E.rtAll = false; renderPanel(); drawUI(); }
+  }
+  function drawRetouchUI(k) {
+    const pt = (q) => P3.apply(E.P.base, q.x * E.src.w, q.y * E.src.h);
+    uctx.save(); uctx.strokeStyle = '#c8f53d'; uctx.lineWidth = 2 * k; uctx.setLineDash([6 * k, 5 * k]);
+    if (E.rtSeg === 'body') {
+      const ps = E.an.poses || []; if (ps.length > 1 && ps[E.rtBody]) { const q = ps[E.rtBody].filter((x) => x.v > 0.5).map(pt); if (q.length) { const xs = q.map((x) => x[0]), ys = q.map((x) => x[1]), pad = 12 * k; uctx.strokeRect(Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) - Math.min(...xs) + 2 * pad, Math.max(...ys) - Math.min(...ys) + 2 * pad); } }
+    } else if (E.rtSeg !== 'brush') {
+      const fs = E.an.faces || [];
+      if (fs.length > 1) fs.forEach((f, i) => { if (!E.rtAll && i !== Math.min(E.rtFace, fs.length - 1)) return; const q = PXRetouch.I.oval.map((j) => pt(f[j])); uctx.beginPath(); q.forEach((p, j) => (j ? uctx.lineTo(p[0], p[1]) : uctx.moveTo(p[0], p[1]))); uctx.closePath(); uctx.stroke(); });
+    }
+    uctx.restore();
+  }
   function editSel(fn, commitNow) {
     setDraft((dd) => { const f = D.findLayer(dd, E.sel); if (f) fn(f.layer); });
     if (commitNow) { commit(); renderPanel(); }
@@ -1326,15 +1435,13 @@
   async function faceEnhance() {
     await ensureFaces();
     if (!E.an.faces || !E.an.faces.length) return toast('Лицо не найдено');
-    const n = D.clone(E.doc), op = retouchOp(n);
-    op.bp = Object.assign({}, op.bp, { smooth: Math.max(op.bp.smooth || 0, 0.35), eyes: Math.max(op.bp.eyes || 0, 0.35), whiten: Math.max(op.bp.whiten || 0, 0.1) });
+    const n = D.clone(E.doc), op = rtOp(n, true);
+    for (let i = 0; i < E.an.faces.length; i++) { const pp = (op.per[i] = op.per[i] || {}); pp.auto = Math.max(pp.auto || 0, 0.5); }
     await task('Улучшаю лицо…', () => { setDoc(n); renderNow(false); });
     toast('Лицо улучшено. Подробнее — во вкладке «Ретушь».');
   }
 
   /* ================= Быстрая правка ================= */
-  const FACE_PRESET = { smooth: 0.6, whiten: 0.15, eyes: 0.4, teeth: 0.5 };
-  const scaleBp = (k) => { const o = {}; for (const key in FACE_PRESET) o[key] = FACE_PRESET[key] * k; return o; };
   async function quickToggle(k) {
     E.quickSel = k;
     const n = D.clone(E.doc);
@@ -1344,7 +1451,7 @@
       else {
         await ensureFaces();
         if (!E.an.faces || !E.an.faces.length) { toast('Лицо не найдено'); return renderPanel(); }
-        n.ops.push({ id: D.uid('T'), type: 'retouch', quick: true, k: 0.7, bp: scaleBp(0.7), lipColor: U.hex2rgb(LIPS[0][1]) });
+        n.ops.push({ id: D.uid('T'), type: 'retouch', quick: true, k: 0.7, p: { auto: 0.7 } });
       }
       await task('Применяю…', () => { setDoc(n); renderNow(false); });
       return renderPanel();
@@ -1354,7 +1461,7 @@
     setDoc(n); renderPanel();
   }
   function quickSet(d, k, v) {
-    if (k === 'face') { const op = d.ops.find((o) => o.type === 'retouch' && o.quick); if (op) { op.k = v; op.bp = scaleBp(v); } return; }
+    if (k === 'face') { const op = d.ops.find((o) => o.type === 'retouch' && o.quick); if (op) { op.k = v; op.p = { auto: v }; delete op.bp; delete op.lipColor; } return; }
     d.color.quick = Object.assign({}, d.color.quick); d.color.quick[k] = v;
   }
 
@@ -1452,7 +1559,7 @@
     else if (k === 'fk') setDraft((d) => { d.color.filter.k = v / 100; });
     else if (k === 'straight') { cropEl.classList.add('fine'); setDraft((d) => { d.geo.straighten = v; }); }
     else if (k === 'persV' || k === 'persH') setDraft((d) => { d.geo[k] = v / 100; });
-    else if (kind === 'bp') setDraft((d) => { retouchOp(d).bp[key] = v / 100; }, { fast: true });
+    else if (kind === 'rt') rtInput(key, v);
     else if (kind === 'effp') {
       effEdit((op) => { const rec = PX.effects.get(op.fx), q = key === 's' ? null : rec.params.find((x) => x.id === key); if (!q) op.s = v / 100; else { op.p = Object.assign({}, op.p, { [key]: q.int ? Math.round(v) : v / 100 }); if (rec.id === 'duo') delete op.duo; } });
       const b = $('.prm.on i', panel); if (b) b.textContent = String(Math.round(v));
@@ -1577,7 +1684,7 @@
     if (ptrs.size === 1) {
       const now = Date.now();
       const onObj = objKinds(E.tab) && hitTest(e.clientX, e.clientY);
-      if (!onObj && now - lastTap.t < 280 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30 && !['draw', 'erase', 'reshape', 'cutout'].includes(E.tab) && !E.pickColor && !(E.tab === 'effects' && E.effMaskOn) && !(E.tab === 'overlay' && E.ovMask)) { E.view = { z: 1, x: 0, y: 0 }; applyView(); lastTap.t = 0; gm = null; return; }
+      if (!onObj && now - lastTap.t < 280 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30 && !['draw', 'erase', 'reshape', 'cutout'].includes(E.tab) && !(E.tab === 'retouch' && E.rtSeg === 'brush') && !E.pickColor && !(E.tab === 'effects' && E.effMaskOn) && !(E.tab === 'overlay' && E.ovMask)) { E.view = { z: 1, x: 0, y: 0 }; applyView(); lastTap.t = 0; gm = null; return; }
       lastTap = { t: now, x: e.clientX, y: e.clientY };
       if (E.tab === 'adjust' && E.adjMode) { gm = adjustPointer(e); if (gm) { gm.id = e.pointerId; return; } }
       const [cx, cy] = toCanvas(e.clientX, e.clientY), [sx, sy] = canvasToSrc(cx, cy), [u, v] = srcNorm(sx, sy);
@@ -1604,6 +1711,17 @@
         if (!E.draft) E.draft = D.clone(E.doc);
         const op = E.draft.ops.find((o) => o.id === E.effDraft);
         if (op) { op.mask = op.mask || { mode: 'only', strokes: [] }; const st = { pts: [[u, v]], w: frameRelToSrc(E.effBrush) }; op.mask.strokes.push(st); gm = { mode: 'emask', st, id: e.pointerId, op }; drawUI(); return; }
+      }
+      if (E.tab === 'retouch') {
+        E.rtDown = { u, v, x: e.clientX, y: e.clientY };
+        const b = E.rtBrush;
+        if (E.rtSeg === 'brush' && b.m === 'spot') { gm = { mode: 'rtspot', id: e.pointerId, u, v, x: e.clientX, y: e.clientY }; return; }
+        if (E.rtSeg === 'brush') {
+          if (!E.draft) E.draft = D.clone(E.doc);
+          const op = rtOp(E.draft, true), st = { m: b.m, pts: [[u, v]], w: frameRelToSrc(b.size) };
+          if (b.m !== 'erase') st.k = b.k; if (b.m === 'tan') st.c = b.c;
+          op.strokes.push(st); gm = { mode: 'rtstroke', id: e.pointerId, st, op }; render({ fast: true }); return;
+        }
       }
       if (E.tab === 'erase') {
         const m = E.rmMode, w = frameRelToSrc(E.eraseSize), id = e.pointerId;
@@ -1669,6 +1787,8 @@
       if (gm && gm.mode === 'stamp-wait') clearTimeout(gm.timer);
       if (gm && gm.mode === 'mrect') { E.mosRect = null; drawUI(); }
       if (gm && gm.mode === 'emask') { gm.op.mask.strokes.pop(); drawUI(); }
+      if (gm && gm.mode === 'rtstroke') { gm.op.strokes.pop(); render(); }
+      E.rtDown = null;
       if (gm && (gm.mode === 'obj') && E.sel) {
         const l = D.findLayer(cur(), E.sel).layer;
         gm = { mode: 'pinchObj', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, a0: Math.atan2(b.y - a.y, b.x - a.x), s0: l.scale, r0: l.rot, changed: gm.changed };
@@ -1719,6 +1839,7 @@
       render({ fast: true }); return;
     }
     if (gm.mode === 'mrect' && e.pointerId === gm.id) { E.mosRect.b = toCanvas(e.clientX, e.clientY); drawUI(); return; }
+    if (gm.mode === 'rtstroke' && e.pointerId === gm.id) { const [cx, cy] = toCanvas(e.clientX, e.clientY); gm.st.pts.push(srcNorm(...canvasToSrc(cx, cy))); render({ fast: true }); return; }
     if (gm.mode === 'stroke' || gm.mode === 'erase' || gm.mode === 'emask') {
       if (e.pointerId !== gm.id) return;
       const [cx, cy] = toCanvas(e.clientX, e.clientY), [sx, sy] = canvasToSrc(cx, cy);
@@ -1748,6 +1869,9 @@
   const ptrEnd = (e) => {
     if (!ptrs.has(e.pointerId)) return;
     ptrs.delete(e.pointerId);
+    if (gm && gm.mode === 'rtstroke' && e.pointerId === gm.id) { gm = null; commit(); renderPanel(); return; }
+    if (gm && gm.mode === 'rtspot' && e.pointerId === gm.id) { const g = gm; gm = null; if (Math.hypot(e.clientX - g.x, e.clientY - g.y) <= 12) doErase({ id: D.uid('E'), type: 'erase', strokes: [{ pts: [[g.u, g.v]], w: frameRelToSrc(E.rtBrush.size) }] }).then(renderPanel); return; }
+    if (E.tab === 'retouch' && E.rtDown && ptrs.size === 0 && E.rtSeg !== 'brush') { const t = E.rtDown; E.rtDown = null; if (Math.hypot(e.clientX - t.x, e.clientY - t.y) < 10) rtPick(t.u, t.v); }
     if (gm && (gm.mode === 'stroke') && e.pointerId === gm.id) { gm = null; commit(); return; }
     if (gm && gm.mode === 'none') { gm = null; return; }
     if (gm && gm.mode === 'erase' && e.pointerId === gm.id) { gm = null; return; }
@@ -1917,7 +2041,7 @@
     if (view.width) th.getContext('2d').drawImage(view, 0, 0, th.width, th.height);
     const thumb = await new Promise((r) => th.toBlob(r, 'image/jpeg', 0.75));
     const rec = { id: E.proj.id, name: E.proj.name, created: E.proj.created, modified: Date.now(), w: E.src.w, h: E.src.h, source: E.srcBlob,
-      hist: E.hist.toJSON(), faces: E.an.faces === undefined ? null : E.an.faces, facesDone: E.an.faces !== undefined, mask: E.an.maskBlob || null, assets: PXAssets.list(), thumb };
+      hist: E.hist.toJSON(), faces: E.an.faces === undefined ? null : E.an.faces, facesDone: E.an.faces !== undefined, poses: E.an.poses === undefined ? null : E.an.poses, posesDone: E.an.poses !== undefined, mask: E.an.maskBlob || null, assets: PXAssets.list(), thumb };
     await PXDB.putProject(rec);
     if (!E.persisted) { E.persisted = true; PXDB.persist(); }
   }
@@ -1941,14 +2065,14 @@
     const src = await PXSource.load(blob, { maxTex: pipe.gl.maxTex });
     PXAssets.clear();
     const proj = { id: D.uid('P'), name: name || 'Фото', created: Date.now(), isNew: true };
-    await startEditor(src, blob, proj, new D.History(D.newDoc()), { faces: undefined, personMask: null, maskBlob: null }, tab);
+    await startEditor(src, blob, proj, new D.History(D.newDoc()), { faces: undefined, poses: undefined, personMask: null, maskBlob: null }, tab);
     try { await saveProject(); } catch (e) { console.warn('Автосохранение недоступно', e); toast('Не удалось сохранить черновик в память телефона', 4000); }
   }
   async function openProject(id) {
     const rec = await PXDB.getProject(id); if (!rec) return toast('Проект не найден');
     const src = await PXSource.load(rec.source, { maxTex: pipe.gl.maxTex });
     PXAssets.clear(); await PXAssets.restore(rec.assets);
-    const an = { faces: rec.facesDone ? rec.faces || [] : undefined, personMask: null, maskBlob: rec.mask || null };
+    const an = { faces: rec.facesDone ? rec.faces || [] : undefined, poses: rec.posesDone ? rec.poses || [] : undefined, personMask: null, maskBlob: rec.mask || null };
     if (rec.mask) { try { const bm = await createImageBitmap(rec.mask); const c = U.canvas(bm.width, bm.height); c.getContext('2d').drawImage(bm, 0, 0); an.personMask = c; } catch (e) {} }
     await startEditor(src, rec.source, { id: rec.id, name: rec.name, created: rec.created, isNew: false, orig: rec }, D.History.from(rec.hist), an, null);
   }

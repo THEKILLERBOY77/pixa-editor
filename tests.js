@@ -914,6 +914,130 @@
     await A.openBlob(await new Promise((r) => out.toBlob(r, 'image/png')), 'filters', 'Коллаж'); ok(E.src.w === 2600);
   });
 
+  /* ===== Этап 8: ретушь (точки лица и фигуры записаны в tests/landmarks.json — модели не нужны) ===== */
+  const LM = await (await fetch('tests/landmarks.json')).json(), RT = PXRetouch;
+  // Нарисованное «лицо» по точкам: кожа с крапом и пятнами, блик, глаза, радужки, брови, нос, губы, зубы; фон — сетка
+  function facePic(W, H, places) {
+    const c = U.canvas(W, H), x = c.getContext('2d'), rnd = U.rng(7);
+    x.fillStyle = '#6d8fb0'; x.fillRect(0, 0, W, H); x.strokeStyle = '#3c5670'; x.lineWidth = 2;
+    for (let i = 0; i < W; i += 23) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i, H); x.stroke(); } for (let i = 0; i < H; i += 23) { x.beginPath(); x.moveTo(0, i); x.lineTo(W, i); x.stroke(); }
+    const faces = [];
+    for (const [ox, oy, sc] of places) {
+      const P = LM.face.pts.map(([px0, py0]) => [ox + px0 * LM.face.w * sc, oy + py0 * LM.face.h * sc]), pl = (idx) => { x.beginPath(); idx.forEach((i, j) => (j ? x.lineTo(...P[i]) : x.moveTo(...P[i]))); x.closePath(); };
+      const fw = Math.hypot(P[234][0] - P[454][0], P[234][1] - P[454][1]);
+      x.save(); pl(RT.I.oval); x.fillStyle = '#d9a383'; x.fill(); x.clip();
+      for (let i = 0; i < 1400; i++) { x.fillStyle = `rgba(${120 + rnd() * 60},${60 + rnd() * 40},${50 + rnd() * 30},${0.25 + rnd() * 0.3})`; x.fillRect(P[234][0] + rnd() * fw, P[10][1] + rnd() * (P[152][1] - P[10][1]), 1 + rnd() * fw * 0.02, 1 + rnd() * fw * 0.02); }
+      for (let i = 0; i < 14; i++) { x.fillStyle = 'rgba(200,70,70,.35)'; x.beginPath(); x.arc(P[234][0] + fw * (0.15 + rnd() * 0.7), P[10][1] + (P[152][1] - P[10][1]) * (0.2 + rnd() * 0.6), fw * 0.03, 0, 7); x.fill(); }
+      x.fillStyle = 'rgba(255,250,240,.75)'; x.beginPath(); x.ellipse(P[151][0], P[151][1] + fw * 0.05, fw * 0.12, fw * 0.05, 0, 0, 7); x.fill();
+      for (const i of [145, 374]) { x.fillStyle = 'rgba(90,50,60,.45)'; x.beginPath(); x.ellipse(P[i][0], P[i][1] + fw * 0.035, fw * 0.08, fw * 0.03, 0, 0, 7); x.fill(); }
+      x.restore();
+      for (const k of ['eyeA', 'eyeB']) { pl(RT.I[k]); x.fillStyle = '#e8e4dc'; x.fill(); }
+      for (const [ic, ir] of [[468, 469], [473, 474]]) { x.fillStyle = '#4a3020'; x.beginPath(); x.arc(P[ic][0], P[ic][1], Math.hypot(P[ir][0] - P[ic][0], P[ir][1] - P[ic][1]), 0, 7); x.fill(); }
+      for (const [t, b] of [['browTopA', 'browBotA'], ['browTopB', 'browBotB']]) { pl(RT.I[t].concat(RT.I[b].slice().reverse())); x.fillStyle = '#3a2418'; x.fill(); }
+      x.strokeStyle = '#a06a50'; x.lineWidth = fw * 0.02; x.beginPath(); x.moveTo(...P[6]); x.lineTo(...P[4]); x.stroke();
+      for (const i of [98, 327]) { x.fillStyle = '#5a3020'; x.beginPath(); x.arc(P[i][0], P[i][1], fw * 0.018, 0, 7); x.fill(); }
+      pl(RT.I.lipsOuter); x.fillStyle = '#b05858'; x.fill(); pl(RT.I.lipsInner); x.fillStyle = '#ddd6b8'; x.fill();
+      faces.push(P.map(([X, Y]) => ({ x: X / W, y: Y / H })));
+    }
+    return { c, faces };
+  }
+  const openFace = async (places = [[-567, 62, 2.4]], W = 820, H = 1024) => {
+    const { c, faces } = facePic(W, H, places);
+    await A.openBlob(await new Promise((r) => c.toBlob(r, 'image/png')), 'filters', 'ретушь'); await settle();
+    E.an.faces = faces; E.an.poses = [LM.pose.pts.map(([x0, y0, v]) => ({ x: x0, y: y0, v }))];
+    E.rtFace = 0; E.rtAll = false; tab('retouch'); await settle(); return faces;
+  };
+  const snapV = () => { const v = $('#view'), c = U.canvas(v.width, v.height); c.getContext('2d').drawImage(v, 0, 0); return c; };
+  const rtSet = (per, extra = {}) => withDoc((n) => { n.ops = n.ops.filter((o) => o.type !== 'retouch'); if (per || extra.bodies || extra.strokes) n.ops.push(Object.assign({ id: 'RT', type: 'retouch', per: per || [], bodies: [], strokes: [] }, extra)); });
+  await test('Ретушь: ≥15 образов, ≥20 оттенков помады, все разделы и параметры ТЗ', async () => {
+    ok(RT.LOOKS.length >= 15, 'образов ' + RT.LOOKS.length); ok(RT.MK.lipstick[2].length >= 20, 'помад ' + RT.MK.lipstick[2].length);
+    const keys = (l) => l.map((x) => x[0]);
+    for (const k of ['faceSlim', 'cheek', 'jaw', 'chinLen', 'chinSharp', 'forehead', 'faceLen', 'vline', 'small']) ok(keys(RT.SHAPE).includes(k), k);
+    ok(RT.EYES.length === 7 && RT.NOSE.length === 6 && RT.LIPS.length === 6 && RT.BROWS.length === 4 && RT.BODY.length === 8, 'наборы');
+    for (const k of ['lipstick', 'blush', 'shadow', 'liner', 'lashes', 'brow', 'contour', 'highlight', 'tone']) ok(RT.MK[k] && RT.MK[k][2].length >= 4, k);
+    for (const k of ['smooth', 'spot', 'wrinkle', 'bags', 'shine', 'teeth', 'eyes', 'tan', 'erase']) ok(keys(RT.BRUSH).includes(k), k);
+    for (const [, , L] of RT.LOOKS) for (const k in L) if (k !== 'mk') ok(RT.WARP.has(k) || RT.AMT.has(k), 'параметр образа ' + k);
+    await openFace();
+    for (const sg of ['looks', 'auto', 'face', 'makeup', 'brush', 'body']) { click(`[data-act="rtseg"][data-v="${sg}"]`); ok(E.rtSeg === sg && $$('#panel .prm').length >= 4, sg); }
+    click('[data-act="rtseg"][data-v="face"]'); for (const g of RT.FACE) { click(`[data-act="rtsub"][data-v="${g[0]}"]`); ok($$('#panel [data-act="rtfk"]').length === g[2].length, g[0]); }
+  });
+  await test('Ретушь: каждый параметр лица, макияж, образ и фигура меняют фото', async () => {
+    await openFace(); rtSet(null); const base = snapV(), bad = [];
+    const chk = (nm, per, extra) => { rtSet(per, extra); const r = diff(base, snapV(), 6); if (r.over < 40) bad.push(`${nm}: ${r.over}`); };
+    for (const [k] of [].concat(RT.SHAPE, RT.EYES, RT.NOSE, RT.LIPS, RT.BROWS, RT.TOUCH)) { chk(k, [{ [k]: 1 }]); if (RT.WARP.has(k)) chk(k + '−', [{ [k]: -1 }]); }
+    for (const [k, , sh] of RT.MAKEUP) chk(k, [{ mk: { [k]: { c: sh[0][1], k: 1 } } }]);
+    chk('матовая', [{ mk: { lipstick: { c: '#c8102e', k: 1, finish: 'matte' } } }]); chk('глянец', [{ mk: { lipstick: { c: '#c8102e', k: 1, finish: 'gloss' } } }]);
+    chk('авто', [{ auto: 1 }]); for (const [k] of RT.LOOKS) chk('образ ' + k, [{ look: { id: k, k: 1 } }]);
+    for (const [k] of RT.BODY) { chk('тело ' + k, null, { bodies: [{ [k]: 1 }] }); chk('тело ' + k + '−', null, { bodies: [{ [k]: -1 }] }); }
+    ok(!bad.length, 'без изменений: ' + bad.join(', '));
+  });
+  await test('Ретушь: тайлы 200 = один кусок, без швов (лицо, макияж, форма, кисть, фигура)', async () => {
+    await openFace(); withDoc((n) => { n.geo.straighten = 4; n.geo.crop = { x: 0.04, y: 0.03, w: 0.92, h: 0.94 }; });
+    rtSet([{ look: { id: 'glam', k: 1 }, auto: 0.8, faceSlim: 0.7, eyeSize: 0.6, noseW: -0.5, smile: 0.6, browHeight: 0.5, vline: 0.6, small: 0.4, mk: { blush: { c: '#f08ca0', k: 0.8 }, tone: { c: '#d6a47e', k: 0.6 } } }],
+      { bodies: [{ waist: 0.8, legLen: 0.7, shoulders: -0.5, arms: 0.6, head: 0.4 }], strokes: [{ m: 'smooth', pts: [[0.3, 0.5], [0.7, 0.55]], w: 0.06, k: 0.9 }, { m: 'tan', pts: [[0.4, 0.3], [0.6, 0.35]], w: 0.05, k: 0.8, c: '#9a6440' }, { m: 'erase', pts: [[0.5, 0.52]], w: 0.04 }, { m: 'bags', pts: [[0.35, 0.45], [0.45, 0.45]], w: 0.03, k: 1 }] });
+    const { r } = await tileCheck(200); ok(r.edge === 0 && r.over < r.n * 1e-3, `у границ ${r.edge}, всего ${r.over}, макс ${r.mx}`);
+    const r2 = (await tileCheck(333)).r; ok(r2.edge === 0 && r2.over < r2.n * 1e-3, `333: ${r2.edge}/${r2.over}`);
+  });
+  await test('Ретушь: старый формат (bp) рисуется как новый и переводится при правке', async () => {
+    await openFace();
+    withDoc((n) => { n.ops = [{ id: 'old', type: 'retouch', bp: { smooth: 0.5, bigEyes: 0.4, teeth: 0.5, lips: 0.6 }, lipColor: [200, 16, 46] }]; }); const a = snapV();
+    rtSet([{ smooth: 0.5, eyeSize: 0.4, teeth: 0.5, mk: { lipstick: { c: '#c8102e', k: 0.6 } } }]); const b = snapV(); ok(diff(a, b, 1).over === 0, 'одинаково');
+    withDoc((n) => { n.ops = [{ id: 'old', type: 'retouch', bp: { smooth: 0.5 } }, { id: 'q', type: 'retouch', quick: true, k: 0.7, bp: { smooth: 0.42 } }]; });
+    click('[data-act="rtseg"][data-v="auto"]'); click('[data-act="rtauto"][data-v="teeth"]'); A.applyDraft();
+    const op = E.doc.ops.find((o) => o.id === 'old'); ok(op.per && !op.bp && op.per[0].smooth === 0.5 && op.per[0].teeth === 0.5, JSON.stringify(op));
+    ok(E.doc.ops.find((o) => o.id === 'q').bp, 'быструю не трогаем');
+  });
+  await test('Ретушь: два лица — выбор касанием, правка только выбранного, «Все лица»', async () => {
+    const faces = await openFace([[-283, 303, 1.2], [127, 303, 1.2]], 820, 1024); ok(E.an.faces.length === 2);
+    click('[data-act="rtseg"][data-v="face"]'); click('[data-act="rtsub"][data-v="shape"]'); click('[data-act="rtfk"][data-v="faceSlim"]'); ok($$('[data-act="rtface"]').length === 2, 'чипы лиц');
+    const c2 = [(faces[1][10].x + faces[1][152].x) / 2, (faces[1][10].y + faces[1][152].y) / 2]; const [vx, vy] = G.P3.apply(E.P.base, c2[0] * E.src.w, c2[1] * E.src.h), vw = $('#view');
+    ptr('pointerdown', vx / vw.width, vy / vw.height, 1); ptr('pointerup', vx / vw.width, vy / vw.height, 1); ok(E.rtFace === 1, 'выбрано второе лицо');
+    input('[data-in="rt:faceSlim"]', 60); A.applyDraft(); let op = E.doc.ops.find((o) => o.type === 'retouch');
+    ok(!op.per[0] && op.per[1].faceSlim === 0.6, JSON.stringify(op.per));
+    click('[data-act="rtall"]'); click('[data-act="rtseg"][data-v="looks"]'); click('[data-act="rtlook"][data-v="peach"]');
+    op = E.doc.ops.find((o) => o.type === 'retouch'); ok(op.per[0].look.id === 'peach' && op.per[1].look.id === 'peach' && op.per[1].faceSlim === 0.6, 'образ на оба');
+    ok(RT.faceAt(E.an.faces, 0.01, 0.01, E.src.h / E.src.w) === -1, 'мимо лица');
+  });
+  await test('Ретушь: макияж — оттенок, свой цвет, сила, отделка, убрать', async () => {
+    await openFace(); click('[data-act="rtseg"][data-v="makeup"]'); click('[data-act="rtmk"][data-v="lipstick"]');
+    const p = () => { const o = E.doc.ops.find((x) => x.type === 'retouch'); return (o && o.per[0]) || {}; };
+    ok(p().mk.lipstick.k > 0, 'включилась'); click(`#panel [data-act="rtmkc"][data-v="${RT.MK.lipstick[2][5][1]}"]`); ok(p().mk.lipstick.c === RT.MK.lipstick[2][5][1], 'оттенок');
+    const ci = $('#panel input[data-cin="rtmkc"]'); ci.value = '#123456'; ci.dispatchEvent(new Event('change', { bubbles: true })); ok(p().mk.lipstick.c === '#123456', 'свой цвет');
+    input('[data-in="rt:mk"]', 30); A.applyDraft(); near(p().mk.lipstick.k, 0.3, 1e-9); click('[data-act="rtfin"][data-v="matte"]'); ok(p().mk.lipstick.finish === 'matte');
+    click('[data-act="rtmkoff"]'); ok(!RT.eff(p()).mk.lipstick, 'убрана');
+    click('[data-act="rtseg"][data-v="looks"]'); click('[data-act="rtlook"][data-v="glam"]'); click('[data-act="rtseg"][data-v="makeup"]'); click('[data-act="rtmk"][data-v="liner"]');
+    ok(RT.eff(p()).mk.liner.k > 0 && $('[data-act="rtmkoff"]'), 'подводка из образа'); click('[data-act="rtmkoff"]'); ok(!RT.eff(p()).mk.liner && RT.eff(p()).mk.lipstick, 'убрана только подводка');
+    click('[data-act="rtreset"]'); ok(!E.doc.ops.some((o) => o.type === 'retouch'), 'сброс убирает пустую ретушь');
+  });
+  await test('Ретушь кистью: мазки по режимам, ластик, прыщ точкой, ↶', async () => {
+    await openFace(); click('[data-act="rtseg"][data-v="brush"]'); const base = snapV();
+    for (const [m, y] of [['smooth', 0.55], ['wrinkle', 0.6], ['teeth', 0.72], ['erase', 0.55]]) {
+      click(`[data-act="rtbm"][data-v="${m}"]`); ptr('pointerdown', 0.35, y, 1); ptr('pointermove', 0.5, y, 1); ptr('pointermove', 0.65, y, 1); ptr('pointerup', 0.65, y, 1); await settle();
+    }
+    const op = E.doc.ops.find((o) => o.type === 'retouch'); ok(op.strokes.map((s) => s.m).join() === 'smooth,wrinkle,teeth,erase', op.strokes.map((s) => s.m).join());
+    ok(op.strokes[0].pts.length >= 3 && op.strokes[0].k > 0 && !('k' in op.strokes[3]), 'точки и сила'); ok(diff(base, snapV(), 6).over > 50, 'фото изменилось');
+    click('[data-act="rtbundo"]'); ok(E.doc.ops.find((o) => o.type === 'retouch').strokes.length === 3, '↶');
+    const ne = E.doc.ops.filter((o) => o.type === 'erase').length; click('[data-act="rtbm"][data-v="spot"]'); ptr('pointerdown', 0.4, 0.5, 1); ptr('pointerup', 0.4, 0.5, 1);
+    await waitFor(() => E.doc.ops.filter((o) => o.type === 'erase').length === ne + 1 && $('#busy').hidden, 15000, 'прыщ');
+    click('[data-act="rtbclear"]'); ok(!E.doc.ops.some((o) => o.type === 'retouch'), 'мазки стёрты');
+  });
+  await test('Ретушь фигуры: невидимые части отключены, выбор человека, сброс', async () => {
+    await openFace(); const Q = E.an.poses[0];
+    E.an.poses = [Q.map((q, i) => ({ ...q, v: i >= 25 ? 0.1 : q.v }))]; click('[data-act="rtseg"][data-v="body"]');
+    const badge = (k) => $(`[data-act="rtbk"][data-v="${k}"] i`).textContent;
+    ok(badge('legLen') === '—' && badge('height') === '—' && badge('waist') !== '—', 'ноги не видны');
+    click('[data-act="rtbk"][data-v="legLen"]'); ok(!$('[data-in="rt:b:legLen"]'), 'ползунка нет');
+    ok(RT.bodyPrims(Q.map((q) => [q.x * 100, q.y * 100, 0.1]), { waist: 1, legLen: 1 }, 100).length === 0, 'без видимости — без деформации');
+    E.an.poses = [Q, Q.map((q) => ({ ...q, x: q.x * 0.4 }))]; E.rtBody = 0; A.renderPanel(); ok($$('[data-act="rtbody"]').length === 2, 'двое');
+    click('[data-act="rtbk"][data-v="waist"]'); input('[data-in="rt:b:waist"]', 70); A.applyDraft(); let op = E.doc.ops.find((o) => o.type === 'retouch'); near(op.bodies[0].waist, 0.7, 1e-9);
+    click('[data-act="rtbodyreset"]'); ok(!E.doc.ops.some((o) => o.type === 'retouch'), 'сброс');
+  });
+  await test('Ретушь: «Авто-ретушь» в быстрой правке и «Улучшить лицо» — новый формат', async () => {
+    await openFace(); tab('quick'); click('[data-act="quick"][data-v="face"]'); await waitFor(() => E.doc.ops.some((o) => o.quick) && $('#busy').hidden, 10000, 'авто');
+    input('[data-in="q:face"]', 40, true); A.applyDraft(); const q = E.doc.ops.find((o) => o.quick); near(q.k, 0.4, 1e-9); near(q.p.auto, 0.4, 1e-9);
+    tab('adjust'); click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="face"]'); click('[data-act="face-enh"]');
+    await waitFor(() => { const o = E.doc.ops.find((x) => x.type === 'retouch' && !x.quick); return o && o.per[0].auto >= 0.5 && $('#busy').hidden; }, 10000, 'улучшение');
+  });
   /* ===== нейросети (нужен интернет) ===== */
   if (withModels) {
     let portrait = null;
@@ -923,15 +1047,16 @@
     });
     await test('Модели: ретушь через интерфейс и экспорт', async () => {
       await A.openBlob(portrait, 'retouch', 'портрет'); await waitFor(() => E.an.faces && E.an.faces.length === 1 && $('#busy').hidden, 40000, 'лица');
-      click('[data-act="bpkey"][data-v="smooth"]'); input('[data-in="bp:smooth"]', 70); click('[data-act="bpkey"][data-v="bigEyes"]'); input('[data-in="bp:bigEyes"]', 40); A.applyDraft();
-      ok(E.doc.ops.some((o) => o.type === 'retouch' && o.bp.smooth === 0.7)); const ex = await A.exportNow({ format: 'jpeg' }); ok(ex.width === E.src.w);
+      click('[data-act="rtseg"][data-v="auto"]'); click('[data-act="rtauto"][data-v="smooth"]'); input('[data-in="rt:smooth"]', 70); click('[data-act="rtseg"][data-v="face"]'); click('[data-act="rtsub"][data-v="eyes"]'); click('[data-act="rtfk"][data-v="eyeSize"]'); input('[data-in="rt:eyeSize"]', 40); A.applyDraft();
+      ok(E.doc.ops.some((o) => o.type === 'retouch' && o.per[0].smooth === 0.7 && o.per[0].eyeSize === 0.4)); const ex = await A.exportNow({ format: 'jpeg' }); ok(ex.width === E.src.w);
+      click('[data-act="rtseg"][data-v="body"]'); await waitFor(() => E.an.poses && $('#busy').hidden, 40000, 'фигура'); ok(E.an.poses.length === 1, 'одна фигура');
     });
     await test('Модели: «Улучшить лицо» и авто-ретушь в быстрой правке', async () => {
       tab('adjust'); click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="face"]'); click('[data-act="face-enh"]');
-      await waitFor(() => { const o = E.doc.ops.find((x) => x.type === 'retouch'); return o && o.bp.eyes >= 0.35 && $('#busy').hidden; }, 20000, 'улучшение лица');
+      await waitFor(() => { const o = E.doc.ops.find((x) => x.type === 'retouch'); return o && o.per && o.per[0].auto >= 0.5 && $('#busy').hidden; }, 20000, 'улучшение лица');
       await A.openBlob(portrait, 'quick', 'портрет-быстро'); await settle();
       click('[data-act="quick"][data-v="face"]'); await waitFor(() => E.doc.ops.some((o) => o.quick) && $('#busy').hidden, 40000, 'авто-ретушь');
-      input('[data-in="q:face"]', 40, true); const op = E.doc.ops.find((o) => o.quick); near(op.k, 0.4, 1e-9); near(op.bp.smooth, 0.24, 1e-6);
+      input('[data-in="q:face"]', 40, true); const op = E.doc.ops.find((o) => o.quick); near(op.k, 0.4, 1e-9); near(op.p.auto, 0.4, 1e-6);
     });
     await test('Модели: маска человека, размытие и прозрачный фон', async () => {
       tab('bg'); await waitFor(() => E.an.personMask && $('#busy').hidden, 40000, 'маска');

@@ -166,6 +166,28 @@ test('экспорт 48 Мп с вырезкой, фоном-текстурой,
   expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
 });
 
+test('экспорт 48 Мп с ретушью: образ, макияж, форма лица, кисть и фигура', async ({ page }) => {
+  test.setTimeout(300_000);
+  const file = fixture('photo-8064x6048.jpg', () => makeJpeg(8064, 6048, 90));
+  await go(page); await openPhoto(page, file);
+  await page.evaluate(async () => {
+    const A = PXApp, E = A.E, LM = await (await fetch('tests/landmarks.json')).json();
+    // лицо из записанных точек, растянутое на середину кадра; фигура — как на тестовом фото
+    E.an.faces = [LM.face.pts.map(([x, y]) => ({ x: 0.2 + (x - 0.3) * 1.5, y: (y - 0.02) * 2.2 }))];
+    E.an.poses = [LM.pose.pts.map(([x, y, v]) => ({ x, y, v }))];
+    const n = PXDoc.clone(E.doc);
+    n.ops = [{ id: 'r', type: 'retouch',
+      per: [{ look: { id: 'glam', k: 1 }, auto: 0.7, faceSlim: 0.6, eyeSize: 0.5, noseW: -0.4, smile: 0.5, browTilt: 0.4, small: 0.3, mk: { blush: { c: '#f08ca0', k: 0.7 }, tone: { c: '#d6a47e', k: 0.5 }, lipstick: { c: '#e88aa7', k: 0.7, finish: 'gloss' } } }],
+      bodies: [{ waist: 0.7, legLen: 0.6, legSlim: 0.5, shoulders: -0.4, arms: 0.5, chest: 0.3, head: 0.3, height: 0.3 }],
+      strokes: [{ m: 'smooth', pts: [[0.1, 0.8], [0.4, 0.85]], w: 0.05, k: 0.9 }, { m: 'tan', pts: [[0.6, 0.1], [0.9, 0.15]], w: 0.04, k: 0.8, c: '#9a6440' }, { m: 'wrinkle', pts: [[0.3, 0.3], [0.5, 0.3]], w: 0.02, k: 1 }, { m: 'erase', pts: [[0.2, 0.82]], w: 0.03 }] }];
+    A.setDoc(n); A.renderNow(false);
+  });
+  const t0 = Date.now();
+  expect(await saveAndGetSize(page)).toEqual([8064, 6048]);
+  test.info().annotations.push({ type: 'export-48mp-retouch', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
+  expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
+});
+
 test('экспорт 48 Мп с текстами (дуга, вертикаль, 3D, градиент, текстура) и всеми кистями', async ({ page }) => {
   test.setTimeout(300_000);
   const file = fixture('photo-8064x6048.jpg', () => makeJpeg(8064, 6048, 90));

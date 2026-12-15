@@ -23,17 +23,10 @@
       pull: (op) => PX.effects.pullsCur(op),
       apply: (c, op, rc, P, S) => PX.effects.apply(c, op, rc.eo, P.effectCtx(op, rc, S)),
     },
+    // Ретушь лица, макияж, кисть, фигура — core/retouch.js (по точкам лиц и фигур из analysis)
     retouch: {
-      margin: (op, rc) => {
-        const faces = rc.analysis && rc.analysis.faces; if (!faces || !faces.length) return 0;
-        let fw = 0; for (const f of faces) fw = Math.max(fw, Math.hypot((f[234].x - f[454].x) * rc.src.w, (f[234].y - f[454].y) * rc.src.h));
-        return Math.ceil(fw * rc.k * 0.45) + 4;
-      },
-      apply: (c, op, rc) => {
-        const faces = rc.analysis && rc.analysis.faces; if (!faces || !faces.length) return c;
-        const mapped = faces.map((f) => f.map((q) => { const [x, y] = rc.map(q.x * rc.src.w, q.y * rc.src.h); return { x: x / c.width, y: y / c.height }; }));
-        return PX.beauty.apply(c, mapped, Object.assign({}, op.bp, { lipColor: op.lipColor }));
-      },
+      margin: (op, rc) => root.PXRetouch.margin(op, rc),
+      apply: (c, op, rc) => root.PXRetouch.apply(c, op, rc),
     },
     // Фон вокруг объекта. Объект — вырезка (op.mask, id маски) или человек (сегментатор).
     // mode: transparent | color | grad | photo | texture | blur ; shadow — сила тени, outline — {color, w}
