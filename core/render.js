@@ -13,10 +13,6 @@
   const CANVAS_LIMIT = 16 * 1024 * 1024; // площадь canvas в Safari iOS
   const L_SIZE = 512;                    // общая уменьшенная копия кадра для широких эффектов
   const release = (c) => { if (c && c.width) { c.width = 0; c.height = 0; } };
-  const FONTS = [
-    ['Обычный', '-apple-system, Helvetica, Arial, sans-serif'], ['Serif', 'Georgia, serif'], ['Impact', 'Impact, Haettenschweiler, sans-serif'],
-    ['Моно', "'Courier New', monospace"], ['Рукопись', "'Snell Roundhand', cursive"], ['Marker', "'Marker Felt', fantasy"], ['Chalk', 'Chalkduster, fantasy'],
-  ];
   const FILL = { color: 0, grad: 1, blur: 2 };
 
   // ===== Растровые операции =====
@@ -279,6 +275,7 @@
         const S = this.makeS(doc, src, analysis, 1, { full, gl });
         await this.prepare(S); // удаления (PatchMatch в воркере) — до тайлов
         if (root.PXAssets) await root.PXAssets.prepareFull(root.PXAssets.used(doc)); // наложенные фото — в полном размере
+        if (root.PXText) await root.PXText.ensure(root.PXText.used(doc)); // шрифты текстов и текстовых кистей
         const F = this.frameAt(doc, S), FW = F.FW, FH = F.FH;
         const Lc = this.globalL(doc, src, analysis, gl);
         const params = this.params(doc, S, Lc, false), long = Math.max(S.info.gw, S.info.gh);
@@ -354,10 +351,9 @@
       ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(g, 0, 0); release(g);
     } else if (l.kind === 'drawing') {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
-      for (const st of l.strokes) drawStroke(ctx, st, env, base);
+      root.PXBrush.drawLayer(ctx, l, env, base);
     } else if (l.kind === 'text' || l.kind === 'sticker') {
-      ctx.setTransform(...objMatrix(base, l, env));
-      measureAndDraw(ctx, l, env);
+      root.PXText.draw(ctx, l, objMatrix(base, l, env), env);
     } else if (l.kind === 'image' || l.kind === 'cut' || l.kind === 'shape') drawObj(ctx, l, base, env);
     ctx.restore();
   }
@@ -487,55 +483,11 @@
     }
     if (l.stroke && l.stroke.w > 0) { x.strokeStyle = l.stroke.color || '#000'; x.lineWidth = l.stroke.w * env.long; x.stroke(path); }
   }
-  // Штрих: точки переводятся в px холста (работает и с перспективой), толщина — по местному масштабу
-  function drawStroke(ctx, st, env, base) {
-    if (!st.pts.length) return;
-    const pts = st.pts.map(([u, v]) => P3.apply(base, u * env.sw, v * env.sh));
-    const j = P3.jac(base, st.pts[0][0] * env.sw, st.pts[0][1] * env.sh);
-    let w = st.w * env.long * Math.sqrt(Math.abs(j[0] * j[3] - j[1] * j[2]));
-    ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = st.color; ctx.fillStyle = st.color;
-    if (st.mode === 'marker') { ctx.globalAlpha *= 0.45; w *= 1.8; }
-    ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
-    if (pts.length === 1) ctx.lineTo(pts[0][0] + 0.01, pts[0][1]);
-    else {
-      for (let i = 1; i < pts.length - 1; i++) { const mx = (pts[i][0] + pts[i + 1][0]) / 2, my = (pts[i][1] + pts[i + 1][1]) / 2; ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my); }
-      ctx.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][1]);
-    }
-    if (st.mode === 'neon') {
-      // свечение — несколько широких полупрозрачных обводок (shadowBlur рисуется по-разному у краёв тайла)
-      const a0 = ctx.globalAlpha;
-      for (const [k, a] of [[4.2, 0.07], [3.2, 0.1], [2.3, 0.16], [1.6, 0.28]]) { ctx.globalAlpha = a0 * a; ctx.lineWidth = w * k; ctx.stroke(); }
-      ctx.globalAlpha = a0; ctx.lineWidth = w; ctx.stroke();
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = w * 0.35; ctx.stroke();
-    } else { ctx.lineWidth = w; ctx.stroke(); }
-    ctx.restore();
+  // Размер объекта в px исходника (при scale = 1) — для рамки выделения и попадания пальцем
+  function measure(l, env) {
+    if (l.kind === 'text' || l.kind === 'sticker') return root.PXText.measure(l, env);
+    [l._w, l._h] = objSize(l, env); return [l._w, l._h];
   }
-  // Рисует текст/стикер в локальных координатах (центр 0,0) и запоминает размер в l._w/_h (px исходника)
-  function measureAndDraw(ctx, l, env) {
-    if (l.kind === 'image' || l.kind === 'cut' || l.kind === 'shape') { [l._w, l._h] = objSize(l, env); return; }
-    const size = l.size * env.long;
-    if (l.kind === 'text') {
-      ctx.font = `${l.bold ? '700' : '400'} ${size}px ${FONTS[l.font || 0][1]}`;
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      const lines = (l.text || ' ').split('\n'), lh = size * 1.2;
-      const w = Math.max(...lines.map((t) => ctx.measureText(t).width));
-      l._w = w + size * 0.4; l._h = lh * lines.length + size * 0.2;
-      const light = U.lum(...U.hex2rgb(l.color)) > 140;
-      if (l.bg) { ctx.fillStyle = light ? 'rgba(0,0,0,.6)' : 'rgba(255,255,255,.85)'; ctx.beginPath(); ctx.roundRect(-l._w / 2, -l._h / 2, l._w, l._h, size * 0.25); ctx.fill(); }
-      lines.forEach((t, i) => {
-        const y = (i - (lines.length - 1) / 2) * lh;
-        if (l.outline) { ctx.save(); ctx.lineJoin = 'round'; ctx.lineWidth = size * 0.16; ctx.strokeStyle = light ? '#000' : '#fff'; ctx.strokeText(t, 0, y); ctx.restore(); }
-        if (l.shadow) { ctx.save(); const tr = ctx.getTransform(), k = Math.hypot(tr.a, tr.b); ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = size * 0.12 * k; ctx.shadowOffsetY = size * 0.04 * k; ctx.fillStyle = l.color; ctx.fillText(t, 0, y); ctx.restore(); }
-        else { ctx.fillStyle = l.color; ctx.fillText(t, 0, y); }
-      });
-    } else {
-      ctx.font = `${size}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(l.emoji, 0, 0);
-      l._w = l._h = size * 1.2;
-    }
-  }
-  const measureCtx = document.createElement('canvas').getContext('2d');
-  function measure(l, env) { measureCtx.save(); measureCtx.globalAlpha = 0; measureAndDraw(measureCtx, l, env); measureCtx.restore(); return [l._w, l._h]; }
 
-  root.PXRender = { Pipeline, OPS, drawLayers, drawLayer, objMatrix, measure, FONTS, release };
+  root.PXRender = { Pipeline, OPS, drawLayers, drawLayer, objMatrix, measure, release };
 })(typeof self !== 'undefined' ? self : globalThis);

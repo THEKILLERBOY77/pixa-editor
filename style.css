@@ -112,7 +112,7 @@ select{background:var(--bg3);color:var(--tx);border:1px solid var(--line);border
 .btns button{height:42px;border-radius:12px;background:var(--bg3);font-size:14px}
 .btns button.danger{color:var(--danger)}
 
-#toast{position:fixed;left:50%;top:calc(var(--safe-t) + 60px);transform:translateX(-50%);background:#222;border:1px solid var(--line);padding:10px 16px;border-radius:14px;z-index:80;max-width:88%;text-align:center}
+#toast{pointer-events:none;position:fixed;left:50%;top:calc(var(--safe-t) + 60px);transform:translateX(-50%);background:#222;border:1px solid var(--line);padding:10px 16px;border-radius:14px;z-index:80;max-width:88%;text-align:center}
 #busy{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;z-index:70;-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);text-align:center;padding:20px}
 #busy .bar{width:220px;height:6px;background:#fff2;border-radius:3px;overflow:hidden}
 #busy .bar i{display:block;height:100%;width:0;background:var(--ac)}
@@ -179,3 +179,26 @@ input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#
 .sw.cust input{position:absolute;inset:0;opacity:0;width:100%;height:100%;border:0;padding:0}
 #bthumbs .thumb{line-height:1.2}
 #sv-done img.chk{background:repeating-conic-gradient(#ccc 0 25%,#fff 0 50%) 0 0/16px 16px}
+/* ===== этап 7: текст и рисунок ===== */
+.tgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:0 12px 8px}
+.tt{background:#2a2a2e;border-radius:10px;border:2px solid transparent;padding:0;overflow:hidden;aspect-ratio:180/84}
+.tt canvas{width:100%;height:100%;display:block}
+.tt:active{border-color:var(--ac)}
+.fgrid{display:flex;flex-wrap:wrap;gap:6px;padding:0 12px 8px}
+.fgrid .chip{font-size:16px;padding:7px 12px}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,1fr));gap:6px;padding:0 12px 8px}
+.pat{height:46px;border-radius:10px;background:#2a2a2e;border:2px solid transparent;padding:6px}
+.pat.on{border-color:var(--ac)}
+.pat svg{width:100%;height:100%;display:block}
+.bst{flex:none;width:76px;text-align:center;font-size:11px;color:var(--tx2);background:none;border:0;padding:0}
+.bst canvas{width:76px;height:30px;display:block;border-radius:8px;background:#2a2a2e;border:2px solid transparent;margin-bottom:3px}
+.bst.on canvas{border-color:var(--ac)}
+.bst.on{color:var(--tx)}
+.sw.pip{display:inline-flex;align-items:center;justify-content:center;background:var(--bg3);color:var(--tx)}
+.sw.cw{background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red)}
+.pal .sep{flex:none;width:1px;background:#fff3;margin:4px 2px}
+.cwheel{position:relative;width:260px;max-width:80vw;aspect-ratio:1;margin:6px auto 10px;touch-action:none}
+.cwheel canvas{width:100%;height:100%;display:block;border-radius:50%}
+#whm{position:absolute;width:18px;height:18px;margin:-9px 0 0 -9px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px #0008;pointer-events:none}
+.tin{width:100%;box-sizing:border-box;background:var(--bg3);color:var(--tx);border:1px solid #fff2;border-radius:10px;padding:9px 12px;font-size:15px}
+#txt{font-size:16px}

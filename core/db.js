@@ -1,7 +1,7 @@
 // IndexedDB: проекты (исходник + документ + история + анализ), настройки.
 (function (root) {
   'use strict';
-  const NAME = 'pixa', VER = 2;
+  const NAME = 'pixa', VER = 3;
   let dbp = null;
   function open() {
     if (dbp) return dbp;
@@ -13,6 +13,7 @@
         if (!db.objectStoreNames.contains('prefs')) db.createObjectStore('prefs');
         if (!db.objectStoreNames.contains('luts')) db.createObjectStore('luts', { keyPath: 'id' });          // свои .cube
         if (!db.objectStoreNames.contains('templates')) db.createObjectStore('templates', { keyPath: 'id' }); // «Мои шаблоны»
+        if (!db.objectStoreNames.contains('fonts')) db.createObjectStore('fonts', { keyPath: 'id' });         // свои .ttf/.otf
       };
       r.onsuccess = () => res(r.result);
       r.onerror = () => rej(r.error);
@@ -56,6 +57,9 @@
     putTemplate: async (t) => { const o = await pack(t); return tx('templates', 'readwrite', (s) => s.put(o)); },
     listTemplates: async () => ((await tx('templates', 'readonly', (s) => s.getAll())) || []).map(unpack).sort((a, b) => b.created - a.created),
     deleteTemplate: (id) => tx('templates', 'readwrite', (s) => s.delete(id)),
+    putFont: (f) => tx('fonts', 'readwrite', (s) => s.put(f)),
+    listFonts: async () => ((await tx('fonts', 'readonly', (s) => s.getAll())) || []).sort((a, b) => a.created - b.created),
+    deleteFont: (id) => tx('fonts', 'readwrite', (s) => s.delete(id)),
     getPref: (k) => tx('prefs', 'readonly', (s) => s.get(k)),
     setPref: (k, v) => tx('prefs', 'readwrite', (s) => s.put(v, k)),
     async persist() { try { if (navigator.storage && navigator.storage.persist) return await navigator.storage.persist(); } catch (e) {} return false; },

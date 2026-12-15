@@ -326,7 +326,7 @@
     input('[data-in="q:vivid"]', 100, true); near(E.doc.color.quick.vivid, 1, 1e-9);
     A.renderNow(false); ok(meanDiff(viewCopy(), v0) > 1, 'фото изменилось');
     click('[data-act="quick"][data-v="haze"]'); ok(!E.doc.color.quick.haze, 'выключилось');
-    click('#t-ok'); ok(E.tab === null && $('#tbar').hidden && $$('#panel [data-tab]').length === 16, 'сетка всех инструментов');
+    click('#t-ok'); ok(E.tab === null && $('#tbar').hidden && $$('#panel [data-tab]').length === 15, 'сетка всех инструментов');
   });
 
 
@@ -440,11 +440,11 @@
   /* ===== интерфейс ===== */
   await test('Все вкладки открываются без ошибок', async () => {
     await A.openBlob(await jpeg(1600, 1200), 'filters', 'ui'); await settle();
-    for (const t of ['crop', 'filters', 'adjust', 'erase', 'effects', 'text', 'stickers', 'draw', 'frame', 'filters']) { tab(t); await settle(); ok(E.tab === t && $('#panel').innerHTML.length > 20, t); }
+    for (const t of ['crop', 'filters', 'adjust', 'erase', 'effects', 'text', 'draw', 'frame', 'filters']) { tab(t); await settle(); ok(E.tab === t && $('#panel').innerHTML.length > 20, t); }
   });
   await test('Интерфейс: сетка 13 инструментов, вход, ✓ применяет, ✕ отменяет всё в инструменте', async () => {
     tab(null); ok(E.tab === null && $('#tbar').hidden, 'сетка');
-    const tiles = $$('#panel .tl[data-tab]'); ok(tiles.length === 16 && tiles.every((b) => b.querySelector('svg')), 'плитки со значками');
+    const tiles = $$('#panel .tl[data-tab]'); ok(tiles.length === 15 && tiles.every((b) => b.querySelector('svg')), 'плитки со значками');
     click('#panel .tl[data-tab="adjust"]'); click('[data-act="adjgrp"][data-v="basic"]'); ok(E.tab === 'adjust' && !$('#tbar').hidden && $('#t-name').textContent === 'Настройка', 'экран инструмента');
     ok($$('#panel .sg').length === 6 && $$('#panel .prm').length >= 10 && $$('#panel input[type=range]').length >= 1, 'разделы, параметры, ползунок');
     click('[data-act="adjkey"][data-v="brightness"]'); input('[data-in="a:brightness"]', 30, true); near(E.doc.color.adj.brightness, 0.3, 1e-9);
@@ -479,8 +479,8 @@
     tab('text'); click('[data-act="add-text"]'); await settle();
     const id = E.sel, L = () => D.findLayer(E.doc, id).layer; ok(L().kind === 'text');
     input('#txt', 'a</textarea><b>x</b> & "q"', true); ok(L().text.startsWith('a</textarea>'));
-    click('[data-act="tg"][data-v="outline"]'); ok(L().outline && $('#txt').value === 'a</textarea><b>x</b> & "q"', 'спецсимволы');
-    ok($$('[data-act="font"]').length === 7 && $$('[data-act="font"]').every((f) => f.style.fontFamily.length > 3), 'шрифты');
+    click('[data-act="ttab"][data-v="stroke"]'); input('[data-in="tsw"]', 8, true); await sleep(20); click('[data-act="tscol"][data-v="#000000"]'); ok(L().stroke && L().stroke.color === '#000000' && $('#txt').value === 'a</textarea><b>x</b> & "q"', 'спецсимволы');
+    click('[data-act="ttab"][data-v="font"]'); ok($$('[data-act="tfont"]').length >= 5 && $$('[data-act="tfont"]').filter((f) => f.style.fontFamily.includes('px-')).length >= 5, 'шрифты');
     await settle();
     const v = $('#view'), r0 = v.getBoundingClientRect(), [cx, cy] = G.P3.apply(E.P.base, L().x * E.src.w, L().y * E.src.h);
     const fx = cx / v.width, fy = cy / v.height, x0 = L().x;
@@ -748,6 +748,120 @@
     for (const m of ['brush', 'wand', 'spot', 'stamp', 'patch', 'mosaic']) { click(`[data-act="rmmode"][data-v="${m}"]`); ok(E.rmMode === m && $('#panel').innerHTML.length > 50, m); }
     click('[data-act="rmmode"][data-v="brush"]');
     tab('reshape'); ok($$('#panel [data-act="liqtool"]').length === 6, 'шесть инструментов пластики'); A.toolNo();
+  });
+  /* ===== Этап 7: текст и рисование ===== */
+  const cyr = /[А-Яа-яЁё]/;
+  const solidPic = () => { const c = U.canvas(800, 600), x = c.getContext('2d'), g = x.createLinearGradient(0, 0, 800, 600); g.addColorStop(0, '#3a6186'); g.addColorStop(1, '#89253e'); x.fillStyle = g; x.fillRect(0, 0, 800, 600); x.fillStyle = '#00c060'; x.fillRect(0, 0, 160, 120); return c; };
+  // Тайлы 200 и 4096: шов — расхождения у границ тайлов; разбросанная разница сглаживания допускается
+  const tileCheck = async (tile = 200) => { const a = await decode((await A.exportNow({ format: 'png', tile })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob); return { a, b, r: seams(a, b, tile, 8) }; };
+  await test('Шрифты: ≥40 с кириллицей загружаются из приложения, системный, старые номера', async () => {
+    const F = PXText.FONTS.filter((f) => f.cat !== 'user' && f.id !== 'system'); ok(F.length >= 40, 'шрифтов ' + F.length);
+    ok(F.every((f) => f.faces.some((x) => /U\+04/i.test(x.range))), 'у всех кириллица');
+    await PXText.ensure(F.map((f) => f.id));
+    const bad = F.filter((f) => !document.fonts.check(`20px "px-${f.id}"`, 'Жёлтый')); ok(!bad.length, 'не загрузились: ' + bad.map((f) => f.id).join(','));
+    const c = U.canvas(200, 60), x = c.getContext('2d'); x.font = `40px ${PXText.family('lobster')}`; const w1 = x.measureText('Привет').width; x.font = `40px ${PXText.family('pt-mono')}`; ok(Math.abs(w1 - x.measureText('Привет').width) > 3, 'шрифты различаются');
+    ok(PXText.style({ font: 2 }).font === PXText.LEGACY[2], 'старый номер шрифта');
+    for (const cat of ['sans', 'serif', 'hand', 'deco', 'mono']) ok(F.some((f) => f.cat === cat), 'раздел ' + cat);
+  });
+  await test('Шаблоны текста: ≥100 в 6 разделах, кириллица, миниатюры рисуются', async () => {
+    const L = PXTextStyles.LIST; ok(L.length >= 100, 'шаблонов ' + L.length);
+    for (const [k] of PXTextStyles.CATS) ok(L.filter((t) => t.cat === k).length >= 10, 'раздел ' + k);
+    ok(L.filter((t) => cyr.test(t.text)).length >= 90, 'с кириллицей ' + L.filter((t) => cyr.test(t.text)).length);
+    ok(L.every((t) => PXText.FONTS.some((f) => f.id === t.style.font)), 'шрифты шаблонов есть');
+    await PXText.ensure([...new Set(L.map((t) => t.style.font))]);
+    const empty = []; for (const t of L) { const c = U.canvas(180, 84); PXText.thumb(c, t.style, t.text); const d = U.ctx(c).getImageData(0, 0, 180, 84).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 100) n++; if (n < 150) empty.push(t.id); }
+    ok(!empty.length, 'пустые миниатюры: ' + empty.join(','));
+  });
+  await test('Текст: шаблон, шрифт, заливка (цвет/градиент/текстура), обводка, тень, свечение, плашка, формат, дуга, вертикаль, 3D', async () => {
+    await A.openBlob(await pngOf(solidPic()), 'text', 'текст'); await settle();
+    ok($$('#tthumbs [data-act="ttpl"]').length >= 10, 'сетка шаблонов без выделения');
+    click('[data-act="ttplcat"][data-v="head"]'); const t = PXTextStyles.LIST.find((x) => x.cat === 'head'); click(`[data-act="ttpl"][data-v="${t.id}"]`);
+    const L = () => E.doc.layers[E.doc.layers.length - 1]; ok(E.doc.layers.length === 1 && L().text === t.text && L().font === t.style.font, 'шаблон добавлен');
+    click('[data-act="ttab"][data-v="font"]'); click('[data-act="tfcat"][data-v="hand"]'); click('[data-act="tfont"][data-v="caveat"]'); ok(L().font === 'caveat', 'шрифт');
+    click('[data-act="ttab"][data-v="color"]'); click('[data-act="tfill"][data-v="grad"]'); ok(L().fill.type === 'grad' && L().fill.colors.length >= 2, 'градиент');
+    click('[data-act="tfill"][data-v="tex"]'); click($$('[data-act="ttex"]')[3]); ok(L().fill.type === 'tex' && L().fill.tex, 'текстура');
+    click('[data-act="tfill"][data-v="color"]'); click('[data-act="tcolor"][data-v="#ffd60a"]'); ok(L().fill.type === 'color' && L().fill.color === '#ffd60a', 'цвет');
+    click('[data-act="ttab"][data-v="stroke"]'); input('[data-in="tsw"]', 12, true); await sleep(20); click('[data-act="tscol"][data-v="#000000"]'); ok(L().stroke && L().stroke.w > 0.1, 'обводка');
+    click('[data-act="ttab"][data-v="shadow"]'); if (!L().shadow) click('[data-act="tshadow"]'); ok(L().shadow, 'тень'); input('[data-in="tshb"]', 30, true); input('[data-in="tshx"]', 10, true);
+    click('[data-act="ttab"][data-v="glow"]'); click('[data-act="tglow"]'); ok(L().glow, 'свечение');
+    click('[data-act="ttab"][data-v="plate"]'); click('[data-act="tplate"]'); ok(L().plate, 'плашка');
+    click('[data-act="ttab"][data-v="format"]'); for (const f of ['italic', 'underline', 'strike']) { click(`[data-act="tfmt"][data-v="${f}"]`); ok(L()[f], f); }
+    click('[data-act="tcase"][data-v="upper"]'); ok(L().tcase === 'upper', 'регистр'); click('[data-act="talign"][data-v="left"]'); ok(L().align === 'left', 'выравнивание');
+    input('[data-in="tsp"]', 20, true); input('[data-in="tlh"]', 150, true); ok(L().spacing > 0 && L().lineH > 1.2, 'интервалы');
+    input('#txt', 'Две\nстроки', true); ok(L().text === 'Две\nстроки', 'текст');
+    click('[data-act="ttab"][data-v="shape"]'); input('[data-in="tarc"]', 40, true); ok(L().arc > 0.3, 'дуга'); click('[data-act="tdepth"]'); ok(L().depth, '3D');
+    withDoc((n) => { const l = n.layers[0]; l.rot = 0.35; l.scale = 2; });
+    await PXText.ensure(PXText.used(E.doc)); let { r } = await tileCheck(); ok(r.edge === 0 && r.over < r.n * 1e-3, `без швов: у границ ${r.edge}, всего ${r.over}, макс ${r.mx}`);
+    click('[data-act="tvert"]'); ok(L().vertical, 'вертикально'); withDoc((n) => { n.layers[0].fill = { type: 'tex', tex: PXBg.TEX[5].id }; });
+    ({ r } = await tileCheck(333)); ok(r.edge === 0 && r.over < r.n * 1e-3, `вертикаль и текстура без швов: ${r.edge}/${r.over}`);
+    const ex = await decode((await A.exportNow({ format: 'png' })).blob), base = solidPic(); ok(diff(ex, base, 20).over > 2000, 'текст виден на фото');
+    A.toolNo();
+  });
+  await test('Текст: несколько надписей сразу, выбор касанием, «Ещё текст», дублировать', async () => {
+    await A.openBlob(await pngOf(solidPic()), 'text', 'тексты'); await settle();
+    click('[data-act="add-text"]'); withDoc((n) => { n.layers[0].x = 0.25; }); click('[data-act="add-text"]');
+    ok(E.doc.layers.length === 2 && E.doc.layers.every((l) => l.kind === 'text'), 'два текста');
+    const [cx, cy] = G.P3.apply(E.P.base, 0.25 * E.src.w, E.doc.layers[0].y * E.src.h), v = $('#view');
+    ptr('pointerdown', cx / v.width, cy / v.height, 1); ptr('pointerup', cx / v.width, cy / v.height, 1); ok(E.sel === E.doc.layers[0].id, 'выбран первый');
+    A.toolNo();
+  });
+  await test('Текст: старые надписи и эмодзи-стикеры из проектов открываются и рисуются', async () => {
+    const l = D.newLayer('text', { x: 0.5, y: 0.5, size: 0.08, rot: 0, scale: 1, text: 'Старый', color: '#ffd60a', font: 2, bold: true, outline: true, shadow: true, bg: true });
+    const s = PXText.style(l); ok(s.font === PXText.LEGACY[2] && s.fill.color === '#ffd60a' && s.stroke && s.shadow && s.plate, 'старые поля → новые');
+    const st = D.newLayer('sticker', { x: 0.3, y: 0.3, size: 0.1, rot: 0, scale: 1, emoji: '⭐' }); const s2 = PXText.style(st); ok(s2.font === 'system', 'стикер → текст');
+    await A.openBlob(await pngOf(solidPic()), 'text', 'старое'); await settle();
+    withDoc((n) => { n.layers = [l, st]; }); const ex = await decode((await A.exportNow({ format: 'png' })).blob); ok(diff(ex, solidPic(), 20).over > 1000, 'рисуются');
+    E.sel = E.doc.layers[0].id; A.renderPanel(); click('[data-act="ttab"][data-v="color"]'); click('[data-act="tcolor"][data-v="#ffffff"]');
+    ok(E.doc.layers[0].fill.color === '#ffffff' && !('color' in E.doc.layers[0]) && typeof E.doc.layers[0].font === 'string', 'миграция при правке');
+    A.toolNo();
+  });
+  await test('Импорт шрифта (.ttf/.otf): сохраняется в «Мои», применяется, удаляется', async () => {
+    const f0 = PXText.FONTS.find((f) => f.id === 'lobster'), buf = await (await fetch('fonts/' + f0.faces[0].file)).arrayBuffer();
+    const ff = await PXText.importFont(new File([buf], 'Мой шрифт.ttf', { type: 'font/ttf' })); ok(ff.id.startsWith('u-') && ff.name === 'Мой шрифт', 'импорт ' + ff.name);
+    ok(PXText.FONTS.some((f) => f.id === ff.id && f.cat === 'user') && (await PXDB.listFonts()).some((f) => f.id === ff.id), 'в «Мои» и в базе');
+    await PXText.ensure([ff.id]); ok(document.fonts.check(`20px "px-${ff.id}"`, 'Жук'), 'загружается');
+    let bad = false; try { await PXText.importFont(new File([new Uint8Array(100)], 'x.ttf')); } catch (e) { bad = true; } ok(bad, 'мусор не принимается');
+    await PXText.removeFont(ff.id); ok(!PXText.FONTS.some((f) => f.id === ff.id) && !(await PXDB.listFonts()).some((f) => f.id === ff.id), 'удалён');
+  });
+  await test('Кисти: 12 стилей, ≥60 узоров в 7 разделах, ≥15 текстовых, без швов на тайлах', async () => {
+    ok(PXBrush.STYLES.length >= 12 && PXBrush.MOTIFS.length >= 60 && PXBrush.TEXTS.length >= 15, `${PXBrush.STYLES.length}/${PXBrush.MOTIFS.length}/${PXBrush.TEXTS.length}`);
+    for (const c of ['winter', 'holiday', 'doodle', 'mood', 'simple', 'cute', 'art']) ok(PXBrush.MOTIFS.filter((m) => m[1] === c).length >= 6, 'раздел ' + c);
+    for (const m of PXBrush.MOTIFS) { const c = U.canvas(24, 24), x = c.getContext('2d'); PXBrush.drawMotif(x, m, '#ff0000'); const d = x.getImageData(0, 0, 24, 24).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 60) n++; ok(n > 10, 'узор пустой: ' + m[0]); }
+    await A.openBlob(await pngOf(solidPic()), 'draw', 'кисти'); await settle(); const base = await decode((await A.exportNow({ format: 'png' })).blob);
+    const modes = PXBrush.STYLES.map((s) => s[0]); ok($$('[data-act="bmode"]').length === modes.length && $$('canvas[data-bprev]').length === modes.length, 'превью кистей');
+    for (const [i, m] of modes.entries()) {
+      click(`[data-act="bmode"][data-v="${m}"]`); const y = 0.06 + i * 0.07; ptr('pointerdown', 0.1, y, 1); for (let k = 1; k <= 10; k++) ptr('pointermove', 0.1 + k * 0.06, y + 0.02 * Math.sin(k), 1); ptr('pointerup', 0.7, y, 1);
+      const st = E.doc.layers[0].strokes.at(-1); ok(st.mode === m && st.pts.length >= 10 && st.seed, 'штрих ' + m);
+    }
+    click('[data-act="bkind"][data-v="pattern"]'); click('[data-act="bpcat"][data-v="cute"]'); const pat = $$('[data-act="bpat"]')[2].dataset.v; click(`[data-act="bpat"][data-v="${pat}"]`);
+    ptr('pointerdown', 0.75, 0.2, 1); for (let k = 1; k <= 10; k++) ptr('pointermove', 0.75 + k * 0.02, 0.2 + k * 0.03, 1); ptr('pointerup', 0.95, 0.5, 1);
+    ok(E.doc.layers[0].strokes.at(-1).mode === 'pattern' && E.doc.layers[0].strokes.at(-1).pat === pat, 'узор');
+    click('[data-act="bkind"][data-v="text"]'); click(`[data-act="btxt"][data-v="${PXBrush.TEXTS[3][0]}"]`); input('[data-in="btxtc"]', 'ура ', true);
+    ptr('pointerdown', 0.3, 0.8, 1); for (let k = 1; k <= 10; k++) ptr('pointermove', 0.3 + k * 0.05, 0.82, 1); ptr('pointerup', 0.8, 0.82, 1);
+    const tst = E.doc.layers[0].strokes.at(-1); ok(tst.mode === 'text' && tst.txt === 'ура ' && tst.font === PXBrush.TEXTS[3][3], 'текстовая кисть');
+    ok(E.doc.layers.length === 1, 'один сеанс — один слой');
+    withDoc(() => {}); const { b, r } = await tileCheck(); ok(r.edge <= r.over * 0.4 && r.over < r.n * 3e-3, `кисти без швов (шов — когда почти все расхождения у границ): у границ ${r.edge}, всего ${r.over}, макс ${r.mx}`);
+    ok(diff(b, base, 20).over > 20000, 'штрихи видны');
+    A.toolNo();
+  });
+  await test('Ластик рисунка, ↶ штрих, пипетка, цветовой круг, недавние цвета', async () => {
+    await A.openBlob(await pngOf(solidPic()), 'draw', 'ластик'); await settle(); click('[data-act="bkind"][data-v="brush"]'); const base = await decode((await A.exportNow({ format: 'png' })).blob);
+    click('[data-act="bmode"][data-v="marker"]'); input('[data-in="bsize"]', 40, true);
+    ptr('pointerdown', 0.2, 0.5, 1); ptr('pointermove', 0.5, 0.5, 1); ptr('pointermove', 0.8, 0.5, 1); ptr('pointerup', 0.8, 0.5, 1);
+    const drawn = await decode((await A.exportNow({ format: 'png' })).blob); ok(diff(drawn, base, 20).over > 1000, 'нарисовано');
+    click('[data-act="bkind"][data-v="erase"]'); ptr('pointerdown', 0.5, 0.2, 1); ptr('pointermove', 0.5, 0.5, 1); ptr('pointermove', 0.5, 0.8, 1); ptr('pointerup', 0.5, 0.8, 1);
+    const er = await decode((await A.exportNow({ format: 'png' })).blob); const p = px(er, 400, 300), q = px(base, 400, 300);
+    ok(Math.abs(p[0] - q[0]) + Math.abs(p[1] - q[1]) + Math.abs(p[2] - q[2]) < 12, 'ластик стёр до фото ' + p + ' / ' + q); ok(diff(er, base, 20).over > 500, 'остальное на месте');
+    click('[data-act="stroke-undo"]'); ok(!E.doc.layers[0].strokes.some((s) => s.mode === 'erase'), '↶ убрал ластик'); click('[data-act="stroke-undo"]'); ok(!E.doc.layers.length, '↶ убрал штрих и пустой слой');
+    click('[data-act="bkind"][data-v="brush"]'); click('[data-act="pick"][data-v="bcolor"]'); ok(E.pickColor === 'bcolor', 'пипетка');
+    await settle(); const v = $('#view'), [gx, gy] = G.P3.apply(E.P.base, 40, 30); ptr('pointerdown', gx / v.width, gy / v.height, 1); ptr('pointerup', gx / v.width, gy / v.height, 1);
+    const [r1, g1, b1] = U.hex2rgb(E.brush.color); ok(g1 > 150 && r1 < 60 && b1 < 130 && !E.pickColor, 'цвет с фото ' + E.brush.color); ok(!E.doc.layers.length, 'пипетка не рисует');
+    ok(E.recent[0] === E.brush.color, 'недавние'); click('[data-act="bcolor"][data-v="#ffd60a"]'); ok(E.recent[0] === '#ffd60a' && E.recent[1] === E.brush.color.replace(/.*/, E.recent[1]), 'недавние по порядку');
+    ok($$('.pal [data-act="bcolor"]').length >= 20, 'палитра ≥20');
+    click('[data-act="wheel"][data-v="bcolor"]'); ok($('#whc'), 'круг открыт'); const c = $('#whc'), cr = c.getBoundingClientRect();
+    c.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 9, clientX: cr.left + cr.width * 0.5, clientY: cr.top + cr.height * 0.05, bubbles: true })); click('#sheet [data-x="ok"]');
+    ok(E.brush.color !== '#ffd60a' && E.recent[0] === E.brush.color, 'цвет из круга ' + E.brush.color);
+    A.toolNo();
   });
   await test('Эффект: превью, применить, стек, порядок, маска, удалить', async () => {
     tab('effects'); ok($$('#panel .sg[data-act="effcat"]').length === 8, 'категории');
