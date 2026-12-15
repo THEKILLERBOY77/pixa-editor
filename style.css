@@ -172,3 +172,6 @@ input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#
 #panel.home{height:auto;overflow:visible;padding:8px 0 4px}
 #panel.tall{height:auto;min-height:clamp(196px,30vh,240px);max-height:min(430px,54vh)}
 #ethumbs .thumb{line-height:1.2}
+#solving{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:rgba(20,20,24,.85);color:var(--tx);font-size:13px;padding:7px 14px;border-radius:16px;z-index:5;pointer-events:none}
+#solving::before{content:'';display:inline-block;width:10px;height:10px;margin-right:8px;border-radius:50%;border:2px solid var(--ac);border-right-color:transparent;animation:spin .8s linear infinite;vertical-align:-1px}
+@keyframes spin{to{transform:rotate(360deg)}}

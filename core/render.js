@@ -49,18 +49,10 @@
         release(m); return r.canvas;
       },
     },
-    erase: {
-      margin: () => 0,
-      apply: (c, op, rc, P, S) => {
-        const p = P.patch(op, rc.kIndex, S); if (!p) return c;
-        const out = U.clone(c); out.getContext('2d').drawImage(p.canvas, p.x - rc.rect.x, p.y - rc.rect.y, p.w, p.h);
-        return out;
-      },
-    },
   };
 
   class Pipeline {
-    constructor() { this.cache = new Map(); this.patches = new Map(); this.levels = new Map(); this.fxCache = new Map(); this.gl = null; this.glExport = null; this.Lcache = null; }
+    constructor() { this.cache = new Map(); this.levels = new Map(); this.fxCache = new Map(); this.gl = null; this.glExport = null; this.Lcache = null; }
 
     // Контекст масштаба: документ, геометрия, масштаб s относительно полного размера кадра G.
     makeS(doc, src, analysis, s, opts = {}) {
@@ -76,7 +68,7 @@
     Fr(rect, S) { return P3.mul(P3.fromA(M.chain(M.T(-rect.x, -rect.y), M.S(S.sx, S.sy))), S.info.F); }
     rc(rect, S) {
       const Fr = this.Fr(rect, S);
-      return { rect, Fr, map: (x, y) => P3.apply(Fr, x, y), k: M.scale(M.mul(M.S(S.sx, S.sy), S.info.A)), src: S.src, analysis: S.analysis,
+      return { rect, Fr, map: (x, y) => P3.apply(Fr, x, y), k: M.scale(M.mul(M.S(S.sx, S.sy), S.info.A)), src: S.src, analysis: S.analysis, info: S.info,
         eo: { unit: Math.max(S.GW, S.GH), ox: rect.x, oy: rect.y, fw: S.GW, fh: S.GH } };
     }
 
@@ -168,14 +160,7 @@
         input: () => P.stage(inR, k - 1, S),
         lowKey: () => low().key, lowBuf: () => low().buf,
         // r — прямоугольник кадра (px масштаба S); буфер покрывает его в масштабе f
-        region: (r) => {
-          if (S.cache) { const v = P.level(S, k - 1, 1e9); return { buf: v.buf, x: 0, y: 0, f: 1 }; } // превью: весь кадр уже в кэше
-          if (r.w * r.h <= 6e6 && Math.max(r.w, r.h) <= S.gl.maxTex) {
-            const c = P.stage(r, k - 1, S), buf = { w: c.width, h: c.height, d: U.ctx(c).getImageData(0, 0, c.width, c.height).data }; release(c);
-            return { buf, x: r.x, y: r.y, f: 1 };
-          }
-          const v = P.level(S, k - 1, Math.min(4000, S.gl.maxTex)); return { buf: v.buf, x: 0, y: 0, f: v.S.GW / S.GW };
-        },
+        region: (r) => P.regionAt(S, k - 1, r),
         person: () => P.personArr(inR, S),
         personLow: () => { const v = low(); return P.personArr({ x: 0, y: 0, w: v.S.GW, h: v.S.GH }, v.S); },
         mask: () => P.effMask(op, rc, S),
@@ -183,8 +168,11 @@
     }
     // Маска-кисть эффекта на участке: штрихи в долях исходника, мягкий край из трёх слоёв
     effMask(op, rc, S) {
-      const st = op.mask && op.mask.strokes; if (!st || !st.length) return null;
+      const st = (op.mask && op.mask.strokes) || [], polys = (op.mask && op.mask.polys) || []; if (!st.length && !polys.length) return null;
       const r = rc.rect, c = U.canvas(r.w, r.h), x = c.getContext('2d', { willReadFrequently: true }), long = Math.max(S.src.w, S.src.h);
+      // прямоугольники мозаики — чёткие многоугольники (углы в долях исходника)
+      x.fillStyle = '#fff';
+      for (const pg of polys) { x.beginPath(); pg.forEach(([u, v], i) => { const [px, py] = rc.map(u * S.src.w, v * S.src.h); if (i) x.lineTo(px, py); else x.moveTo(px, py); }); x.closePath(); x.fill(); }
       x.lineCap = x.lineJoin = 'round'; x.globalCompositeOperation = 'lighter';
       for (const s of st) {
         const pts = s.pts.map(([u, v]) => rc.map(u * S.src.w, v * S.src.h)), w = s.w * long * rc.k;
@@ -194,39 +182,6 @@
         }
       }
       const r2 = PX.ai.maskArray(c); release(c); return r2;
-    }
-
-    // Заплатка ластика: считается один раз на масштаб и переиспользуется всеми тайлами.
-    patch(op, k, S) {
-      const key = `${op.id}|${S.opsKeys[k - 1]}`;
-      if (this.patches.has(key)) return this.patches.get(key);
-      const F0 = P3.mul(P3.fromA(M.S(S.sx, S.sy)), S.info.F), kk = M.scale(M.mul(M.S(S.sx, S.sy), S.info.A)), long = Math.max(S.src.w, S.src.h);
-      let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, wmax = 0;
-      for (const st of op.strokes) { const w = st.w * long * kk; wmax = Math.max(wmax, w); for (const [u, v] of st.pts) { const [x, y] = P3.apply(F0, u * S.src.w, v * S.src.h); x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); } }
-      const pad = Math.max(24, wmax), sz = Math.max(x1 - x0, y1 - y0);
-      let r = G.R.clamp({ x: Math.floor(x0 - pad - sz * 0.3), y: Math.floor(y0 - pad - sz * 0.3), w: Math.ceil(x1 - x0 + 2 * pad + sz * 0.6), h: Math.ceil(y1 - y0 + 2 * pad + sz * 0.6) }, S.GW, S.GH);
-      if (r.w < 2 || r.h < 2) { this.patches.set(key, null); return null; }
-      // Очень большая область: считаем в меньшем масштабе (ластик всё равно сглаживает) и растягиваем.
-      const f = Math.min(1, Math.sqrt(12e6 / (r.w * r.h)));
-      const S2 = f < 1 ? this.makeS(S.doc, S.src, S.analysis, S.sx * f, { full: S.full, gl: S.gl, noCrop: S.noCrop }) : S;
-      const r2 = f < 1 ? G.R.clamp({ x: Math.floor(r.x * f), y: Math.floor(r.y * f), w: Math.ceil(r.w * f), h: Math.ceil(r.h * f) }, S2.GW, S2.GH) : r;
-      const input = this.stage(r2, k - 1, Object.assign({}, S2, { cache: false, ops: S.ops }));
-      const F2 = this.Fr(r2, S2), k2 = kk * (S2.sx / S.sx);
-      const mask = U.canvas(r2.w, r2.h), mx = mask.getContext('2d');
-      mx.strokeStyle = mx.fillStyle = '#fff'; mx.lineCap = mx.lineJoin = 'round';
-      for (const st of op.strokes) {
-        const pts = st.pts.map(([u, v]) => P3.apply(F2, u * S.src.w, v * S.src.h)), w = st.w * long * k2 * 1.15;
-        mx.lineWidth = w; mx.beginPath(); mx.moveTo(pts[0][0], pts[0][1]);
-        if (pts.length === 1) { mx.arc(pts[0][0], pts[0][1], w / 2, 0, 7); mx.fill(); } else { for (const p of pts) mx.lineTo(p[0], p[1]); mx.stroke(); }
-      }
-      const res = PX.ai.inpaint(input, mask);
-      const q = 4, sm = U.canvas(Math.max(1, r2.w / q), Math.max(1, r2.h / q)); sm.getContext('2d').drawImage(mask, 0, 0, sm.width, sm.height);
-      const out = res === input ? U.clone(res) : res, ox = out.getContext('2d');
-      ox.globalCompositeOperation = 'destination-in'; ox.imageSmoothingQuality = 'high'; ox.drawImage(sm, 0, 0, r2.w, r2.h);
-      release(mask); release(sm); if (res !== input) release(input);
-      const p = { canvas: out, x: r.x, y: r.y, w: r.w, h: r.h };
-      this.patches.set(key, p); while (this.patches.size > 12) this.patches.delete(this.patches.keys().next().value);
-      return p;
     }
 
     // Общая уменьшенная копия кадра (до цвета) — одна и та же для превью и экспорта.
@@ -293,6 +248,7 @@
       worker.onerror = (e) => fail(new Error(e.message || 'Ошибка воркера кодирования'));
       try {
         const S = this.makeS(doc, src, analysis, 1, { full, gl });
+        await this.prepare(S); // удаления (PatchMatch в воркере) — до тайлов
         const F = this.frameAt(doc, S), FW = F.FW, FH = F.FH;
         const Lc = this.globalL(doc, src, analysis, gl);
         const params = this.params(doc, S, Lc, false), long = Math.max(S.info.gw, S.info.gh);
@@ -336,7 +292,7 @@
         const blob = await finished;
         return { blob, width: FW, height: FH, format: fmt };
       } finally {
-        full.release(); worker.terminate(); this.patches.clear(); gl.extGlobal = false; gl.gKey = null;
+        full.release(); worker.terminate(); if (this.regCache) this.regCache.clear(); gl.extGlobal = false; gl.gKey = null;
         for (const v of this.levels.values()) if (v.S.full) release(v.c); this.levels.clear(); this.fxCache.clear();
       }
     }

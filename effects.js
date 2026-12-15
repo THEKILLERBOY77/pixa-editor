@@ -259,12 +259,13 @@
     },
     /* --- сетки, привязанные к кадру --- */
     pixelate: {
-      m: (P, o) => Math.ceil(Math.max(2, P.size * o.unit)) + 2,
+      // ar — вытянутость клетки по вертикали (полосы-мозаика)
+      m: (P, o) => Math.ceil(Math.max(2, P.size * o.unit) * Math.max(1, P.ar || 1)) + 2,
       f: (B, P, env) => {
-        const o = env.o, b = Math.max(2, P.size * o.unit), out = Buf.make(B.w, B.h), w = B.w, h = B.h;
-        const kx0 = Math.floor(o.ox / b), kx1 = Math.floor((o.ox + w - 1) / b), ky0 = Math.floor(o.oy / b), ky1 = Math.floor((o.oy + h - 1) / b);
+        const o = env.o, b = Math.max(2, P.size * o.unit), by = b * (P.ar || 1), out = Buf.make(B.w, B.h), w = B.w, h = B.h;
+        const kx0 = Math.floor(o.ox / b), kx1 = Math.floor((o.ox + w - 1) / b), ky0 = Math.floor(o.oy / by), ky1 = Math.floor((o.oy + h - 1) / by);
         for (let ky = ky0; ky <= ky1; ky++) for (let kx = kx0; kx <= kx1; kx++) {
-          const X0 = Math.round(kx * b), X1 = Math.min(Math.round((kx + 1) * b), o.fw), Y0 = Math.round(ky * b), Y1 = Math.min(Math.round((ky + 1) * b), o.fh);
+          const X0 = Math.round(kx * b), X1 = Math.min(Math.round((kx + 1) * b), o.fw), Y0 = Math.round(ky * by), Y1 = Math.min(Math.round((ky + 1) * by), o.fh);
           const x0 = Math.max(0, X0 - o.ox), x1 = Math.min(w, X1 - o.ox), y0 = Math.max(0, Y0 - o.oy), y1 = Math.min(h, Y1 - o.oy);
           if (x1 <= x0 || y1 <= y0) continue;
           // среднее по всей клетке (запас по краю гарантирует, что клетка целиком в буфере)
@@ -675,6 +676,7 @@
   add('glitch', 'stripes', 'Полосы', { steps: [{ op: 'stripes', n: '=4+s*20', seed: 11, k: '=0.5+s*0.5' }] });
   add('glitch', 'rowshift', 'Сдвиг строк', { steps: [{ op: 'rowshift', n: '=20+s*80', amt: '=0.01+s*0.05', seed: 13, thin: 1 }] });
   add('glitch', 'pixel', 'Пикселизация', { steps: [{ op: 'pixelate', size: '=0.01+s*0.05' }] });
+  add('glitch', 'bars', 'Мозаика-полосы', { steps: [{ op: 'pixelate', size: '=0.006+s*0.025', ar: 8 }] });
   add('glitch', 'datamosh', 'Датамош', { params: [P1('a', 'Блоки', 40)], steps: [{ op: 'blocks', size: '=0.02+a*0.04', n: '=0.15+s*0.45', amt: '=0.03+s*0.1', seed: 21 }, { op: 'rgbshift', dx: '=s*0.006', dy: 0 }] });
 
   // — Арт —
@@ -792,7 +794,7 @@
   function apply(c, op, o, ctx) {
     const rec = get(op.fx); if (!rec) return c;
     const sc = scope(rec, op), w = c ? c.width : ctx.w, h = c ? c.height : ctx.h;
-    const needInput = !!(c || rec.mix || op.mask && op.mask.strokes && op.mask.strokes.length);
+    const needInput = !!(c || rec.mix || op.mask && ((op.mask.strokes && op.mask.strokes.length) || (op.mask.polys && op.mask.polys.length)));
     const inp = needInput ? Buf.of(c || ctx.input()) : null;
     const env = mkEnv(o, op, sc, ctx, { person: () => ctx.person() });
     if (rec.low) env.bufs.low = lowLayer(rec, op, sc, o, w, h, ctx);

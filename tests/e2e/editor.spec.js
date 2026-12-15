@@ -35,13 +35,13 @@ test('все инструменты открываются из сетки на 
   const errors = watchErrors(page);
   const file = fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200));
   await go(page); await openPhoto(page, file);
-  await expect(page.locator('#panel .tl[data-tab]')).toHaveCount(12);
-  for (const t of ['templates', 'filters', 'adjust', 'crop', 'effects', 'text', 'draw', 'erase', 'frame', 'stickers']) {
+  await expect(page.locator('#panel .tl[data-tab]')).toHaveCount(13);
+  for (const t of ['templates', 'filters', 'adjust', 'crop', 'effects', 'text', 'draw', 'erase', 'reshape', 'frame', 'stickers']) {
     await page.locator(`#panel .tl[data-tab="${t}"]`).tap();
     await expect(page.locator('#tbar')).toBeVisible();
     await expect(page.locator('#panel .tl')).toHaveCount(0);
     await page.locator(t.length % 2 ? '#t-ok' : '#t-no').tap();
-    await expect(page.locator('#panel .tl[data-tab]')).toHaveCount(12);
+    await expect(page.locator('#panel .tl[data-tab]')).toHaveCount(13);
   }
   // все плитки видны целиком без прокрутки, кнопки на фото не перекрывают панель
   const fit = await page.evaluate(() => { const p = document.querySelector('#panel').getBoundingClientRect(); return [...document.querySelectorAll('#panel .tl')].every((b) => { const r = b.getBoundingClientRect(); return r.top >= p.top && r.bottom <= p.bottom + 0.5 && r.height >= 44; }); });
@@ -117,6 +117,26 @@ test('экспорт 48 Мп (8064×6048) в оригинальном разре
   });
   expect(dims[0]).toEqual({ w: 8064, h: 6048 });
   expect(dims[1]).toBeGreaterThan(3_000_000);
+  expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
+});
+
+test('экспорт 48 Мп с удалением, штампом, заплаткой и пластикой', async ({ page }) => {
+  test.setTimeout(300_000);
+  const file = fixture('photo-8064x6048.jpg', () => makeJpeg(8064, 6048, 90));
+  await go(page); await openPhoto(page, file);
+  await page.evaluate(async () => {
+    const n = PXDoc.clone(PXApp.E.doc);
+    n.ops = [
+      { id: 'e1', type: 'erase', strokes: [{ pts: [[0.3, 0.3], [0.36, 0.34]], w: 0.03 }] },
+      { id: 'c1', type: 'clone', mode: 'stamp', soft: 0.5, strokes: [{ pts: [[0.6, 0.6], [0.65, 0.62]], w: 0.02, d: [-0.1, 0] }] },
+      { id: 'p1', type: 'clone', mode: 'patch', poly: [[0.7, 0.2], [0.8, 0.2], [0.8, 0.3], [0.7, 0.3]], d: [0, 0.3] },
+      { id: 'l1', type: 'liquify', strokes: [{ tool: 'warp', pts: [[0.5, 0.5], [0.55, 0.5], [0.6, 0.52]], r: 0.05, k: 0.8 }, { tool: 'bloat', pts: [[0.2, 0.7]], r: 0.06, k: 1 }] },
+    ];
+    PXApp.setDoc(n); PXApp.renderNow(false); await PXApp.pipe.idle();
+  });
+  const t0 = Date.now();
+  expect(await saveAndGetSize(page)).toEqual([8064, 6048]);
+  test.info().annotations.push({ type: 'export-48mp-remove', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
   expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
 });
 
