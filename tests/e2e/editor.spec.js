@@ -74,8 +74,34 @@ test('коллаж из 3 фото открывается в редакторе'
   await page.locator('#card-collage').click();
   await (await chooser).setFiles(files);
   await page.locator('#collage').waitFor({ state: 'visible' });
+  await page.locator('[data-ctab="canvas"]').click();
+  await page.locator('[data-size="3072"]').click();
   await page.locator('#c-done').click();
-  await page.waitForFunction(() => PXApp.E.src && PXApp.E.src.w === 2600, null, { timeout: 60_000 });
+  await page.waitForFunction(() => PXApp.E.src && PXApp.E.src.w === 3072, null, { timeout: 60_000 });
+});
+
+test('пакетная обработка: 2 фото по 48 Мп и одно 12 Мп сохраняются по очереди в полном разрешении', async ({ page }) => {
+  test.setTimeout(420_000);
+  const big = fixture('photo-8064x6048.jpg', () => makeJpeg(8064, 6048, 90)), mid = fixture('photo-4032x3024.jpg', () => makeJpeg(4032, 3024, 90));
+  await go(page);
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator('#card-batch').click();
+  await (await chooser).setFiles([big, mid, big]);
+  await page.waitForFunction(() => PXApp.E.batch && PXApp.E.src && document.querySelector('#busy').hidden, null, { timeout: 120_000 });
+  await expect(page.locator('#batch .bt')).toHaveCount(3);
+  await tool(page, 'filters');
+  await page.locator('[data-act="fcat"][data-v="cinema"]').click();
+  await page.locator('[data-act="filter"][data-v="film"]').click();
+  const t0 = Date.now();
+  const sizes = await page.evaluate(async () => {
+    const out = [], prog = [];
+    await PXApp.batchExportAll(async (files) => { for (const f of files) { const b = await createImageBitmap(f); out.push([b.width, b.height]); b.close(); } }, (p) => prog.push(p));
+    return { out, mono: prog.every((p, i) => !i || p >= prog[i - 1] - 1e-9), last: prog[prog.length - 1] };
+  });
+  expect(sizes.out).toEqual([[8064, 6048], [4032, 3024], [8064, 6048]]);
+  expect(sizes.mono).toBe(true);
+  test.info().annotations.push({ type: 'batch-48mp', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
+  expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
 });
 
 // ===== Экспорт в оригинальном разрешении (тайлы, потоковый энкодер), при лимитах iOS =====

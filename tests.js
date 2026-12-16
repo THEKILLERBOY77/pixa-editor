@@ -907,11 +907,97 @@
     click('#b-undo'); ok(!E.doc.layers.length, 'отмена после открытия'); click('#b-redo');
     await PXDB.deleteProject(id); ok(!(await PXDB.getProject(id)));
   });
-  await test('Коллаж открывается как новый проект', async () => {
-    const files = [];
-    for (const col of ['#f00', '#0f0', '#00f']) { const c = U.canvas(300, 300), x = c.getContext('2d'); x.fillStyle = col; x.fillRect(0, 0, 300, 300); files.push(new File([await new Promise((r) => c.toBlob(r))], 'a.png', { type: 'image/png' })); }
-    let out = null; await PX.collage.open(files, (c) => { out = c; }); click('#c-done'); ok(out && out.width === 2600);
-    await A.openBlob(await new Promise((r) => out.toBlob(r, 'image/png')), 'filters', 'Коллаж'); ok(E.src.w === 2600);
+  /* ===== Этап 9: главный экран, проекты, коллаж, пакетная обработка ===== */
+  const colorFile = async (col, w = 300, h = 300, name = 'a.png') => { const c = U.canvas(w, h), x = c.getContext('2d'); x.fillStyle = col; x.fillRect(0, 0, w, h); x.fillStyle = '#fff'; x.fillRect(0, 0, w / 4, h / 4); return new File([await new Promise((r) => c.toBlob(r))], name, { type: 'image/png' }); };
+  const CL = PX.collage, cpx = (cv, xf, yf) => Array.from(cv.getContext('2d').getImageData(Math.round(cv.width * xf), Math.round(cv.height * yf), 1, 1).data);
+  await test('Главный экран: все разделы ТЗ', async () => {
+    A.closeEditor(); const t = $('#home').textContent;
+    for (const s of ['Редактировать', 'Коллаж', 'Пакетная обработка', 'Удалить объект', 'Проекты', 'Шаблоны']) ok(t.includes(s), s);
+    ok($('[data-start="quick"]') && $('[data-start="erase"]'), 'быстрая правка и удаление');
+  });
+  await test('Проекты: экран с миниатюрами и датой, дублирование, удаление', async () => {
+    await A.openBlob(await jpeg(640, 480), 'filters', 'Пробный'); await settle();
+    click('[data-act="fcat"][data-v="dark"]'); click('[data-act="filter"][data-v="noir"]'); await A.saveProject();
+    const id = E.proj.id; A.closeEditor(); await A.openProjects();
+    ok(!$('#projscr').classList.contains('hidden'), 'экран открыт');
+    const card = $(`#pj-grid [data-open="${id}"]`); ok(card && card.textContent.includes('Пробный') && /\d{4}/.test(card.textContent), 'название и дата');
+    const id2 = await A.duplicateProject(id); await A.refreshProjects(); ok($(`#pj-grid [data-open="${id2}"]`), 'копия в списке');
+    const r2 = await PXDB.getProject(id2); ok(r2.name.includes('копия') && r2.hist.stack.length === (await PXDB.getProject(id)).hist.stack.length, 'копия с историей');
+    await A.openProject(id2); await settle(); ok(E.doc.color.filter.id === 'noir', 'копия открывается'); A.closeEditor();
+    await PXDB.deleteProject(id); await PXDB.deleteProject(id2); await A.refreshProjects(); ok(!$(`#pj-grid [data-open="${id}"]`), 'удалён');
+    click('#pj-close'); ok(!$('#home').classList.contains('hidden'));
+  });
+  await test('Шаблоны: галерея на образце и «Мои», открытие фото с шаблоном', async () => {
+    click('#card-tpl'); ok(!$('#tplscr').classList.contains('hidden'));
+    ok($$('#tg-grid [data-tg]').length >= 4, 'шаблоны раздела'); await waitFor(() => { const c = $('#tg-grid canvas'); return c && c.width > 50; }, 8000, 'миниатюра');
+    click('[data-tgc="mine"]'); ok($('#tg-grid').textContent.length > 0);
+    const t = PXTemplates.LIST[3]; await A.openWithTemplate(await jpeg(600, 400), t.id, 'с шаблоном'); await settle();
+    ok(JSON.stringify(E.doc.color.filter) === JSON.stringify(Object.assign({ id: 'none', k: 1 }, t.rec.color.filter || {})) || E.doc.ops.length > 0 || E.doc.layers.length > 0 || Object.keys(E.doc.color.adj).length > 0, 'шаблон применён');
+    ok($('#tplscr').classList.contains('hidden'), 'галерея закрыта');
+    await PXDB.deleteProject(E.proj.id); A.closeEditor();
+  });
+  await test('Коллаж: ≥60 раскладок для 2–9 фото, до 20 фото, у каждой раскладки ячейки без наложений', async () => {
+    let total = 0;
+    for (let n = 1; n <= 20; n++) {
+      const L = CL._layoutsFor(n); ok(L.length >= (n === 1 ? 1 : 6), n + ' фото: ' + L.length); if (n >= 2 && n <= 9) total += L.length;
+      for (const l of L) { ok(l.length === n); let area = 0; for (const q of l) { ok(q[0] >= -1e-9 && q[1] >= -1e-9 && q[0] + q[2] <= 1 + 1e-9 && q[1] + q[3] <= 1 + 1e-9, 'в пределах'); area += q[2] * q[3]; } ok(area <= 1 + 1e-6, 'без наложений'); }
+    }
+    ok(total >= 60, 'всего ' + total); ok(CL.MAXN >= 20);
+  });
+  await test('Коллаж: холст, отступы, скругление, фоны, ячейки (сдвиг, масштаб, поворот, отражение, фильтр), 4096', async () => {
+    const files = [await colorFile('#f00'), await colorFile('#0f0'), await colorFile('#00f')];
+    let out = null; ok(await CL.open(files, (c) => { out = c; }), 'открыт'); const S = CL.state, cv = $('#ccv');
+    ok($$('#cpanel .lay').length >= 18, 'раскладки в панели');
+    // отступ по краю + фон-цвет
+    click('[data-ctab="canvas"]'); input('[data-c="pad"]', 80); ok(S.pad === 0.08); click('[data-ctab="bg"]'); click('[data-bg="#000000"]'); CL.redrawNow(); ok(cpx(cv, 0.01, 0.5)[0] < 10, 'чёрный край');
+    click('[data-grad="0"]'); CL.redrawNow(); const g = cpx(cv, 0.01, 0.01); ok(g[0] > 200 && g[2] > 150, 'градиент');
+    click(`[data-tex="${PXBg.TEX[0].id}"]`); ok(S.bg.t === 'tex'); click('[data-blur="1"]'); CL.redrawNow(); ok(cpx(cv, 0.01, 0.5)[1] > cpx(cv, 0.01, 0.5)[0], 'размытое зелёное фото');
+    click('[data-ctab="canvas"]'); click('[data-r="1.7777777777777777"]'); CL.redrawNow(); ok(Math.abs(cv.width / cv.height - 16 / 9) < 0.01, '16:9');
+    input('[data-c="rad"]', 120); input('[data-c="gap"]', 40); ok(S.rad === 0.12 && S.gap === 0.04);
+    // выбор ячейки касанием → вкладка «Фото»
+    const q = cv._cells[0], r = cv.getBoundingClientRect(), at = (x, y) => ({ clientX: r.left + (x / cv.width) * r.width, clientY: r.top + (y / cv.height) * r.height, pointerId: 7 });
+    cv.onpointerdown(at(q.cx, q.cy)); cv.onpointerup(at(q.cx, q.cy)); ok(S.sel === 0 && S.tab === 'photo', 'выбрана ячейка');
+    cv.onpointerdown(at(q.cx, q.cy)); cv.onpointermove(at(q.cx + q.w * 0.2, q.cy)); cv.onpointerup(at(q.cx + q.w * 0.2, q.cy)); ok(S.cells[0].dx > 0.15, 'сдвиг пальцем');
+    input('[data-c="z"]', 200); ok(S.cells[0].z === 2, 'масштаб'); input('[data-c="rot"]', 30); near(S.cells[0].rot, Math.PI / 6, 1e-9);
+    click('[data-cact="flip"]'); ok(S.cells[0].flip, 'отражение');
+    click('[data-ctool="filter"]'); click('[data-cf="noir"]'); CL.redrawNow(); const p = cpx(cv, q.cx / cv.width, q.cy / cv.height); ok(Math.abs(p[0] - p[1]) < 12 && Math.abs(p[1] - p[2]) < 12, 'ч/б в ячейке: ' + p);
+    click('[data-ctool="adj"]'); input('[data-c="a:brightness"]', 50); ok(S.items[S.cells[0].it].color.adj.brightness === 0.5, 'настройка ячейки');
+    // поменять местами
+    click('[data-cact="swap"]'); const q1 = cv._cells[1]; cv.onpointerdown(at(q1.cx, q1.cy)); cv.onpointerup(at(q1.cx, q1.cy)); ok(S.cells[1].it === 0 && S.cells[0].it === 1, 'поменялись');
+    // свободная раскладка
+    click('[data-ctab="layout"]'); click('[data-free="1"]'); ok(S.free && S.fr.length === 3); CL.redrawNow();
+    const f = cv._cells[2]; cv.onpointerdown(at(f.cx, f.cy)); cv.onpointermove(at(f.cx - 40, f.cy - 30)); cv.onpointerup(at(f.cx - 40, f.cy - 30)); ok(S.order[S.order.length - 1] === 2, 'наверх');
+    click('[data-ctool="move"]');
+    input('[data-c="fr"]', 45); near(S.fr[2].r, Math.PI / 4, 1e-9); input('[data-c="fs"]', 50); near(S.fr[2].w, 0.5, 1e-9);
+    // замена фото и сохранение 4096
+    await CL.add([await colorFile('#ff0')]); ok(S.items.length === 4 && S.cells.length === 4, 'добавлено');
+    click('[data-ctab="canvas"]'); click('[data-size="4096"]'); click('#c-done'); ok(out && Math.max(out.width, out.height) === 4096, 'размер ' + (out && out.width));
+    await A.openBlob(await new Promise((r2) => out.toBlob(r2, 'image/jpeg', 0.9)), 'filters', 'Коллаж'); ok(E.src.w === 4096, 'в редакторе');
+    await PXDB.deleteProject(E.proj.id); A.closeEditor();
+  });
+  await test('Коллаж: 20 фото, все раскладки рисуются', async () => {
+    const files = []; for (let i = 0; i < 22; i++) files.push(await colorFile(`hsl(${i * 16},80%,50%)`, 120, 90 + i * 5));
+    let out = null; await CL.open(files, (c) => { out = c; }); const S = CL.state; ok(S.items.length === 20, 'взяты первые 20');
+    for (let i = 0; i < CL._layoutsFor(20).length; i++) { S.li = i; CL.redrawNow(); }
+    click('#c-done'); ok(out.width === 4096);
+  });
+  await test('Пакетная обработка: правки на все фото, своё у одного, шаблон, сохранение всех', async () => {
+    const files = [await jpeg(700, 500), await jpeg(500, 700), await jpeg(640, 640)].map((b, i) => new File([b], 'p' + i + '.jpg', { type: 'image/jpeg' }));
+    await A.openBatch(files); await settle(); const B = E.batch; ok(B && B.items.length === 3 && !$('#batch').hidden, 'лента');
+    ok(E.proj.batch, 'черновик не пишется');
+    tab('filters'); click('[data-act="fcat"][data-v="dark"]'); click('[data-act="filter"][data-v="noir"]');
+    ok(B.common.color.filter.id === 'noir', 'общие правки');
+    await A.batchOpenItem(1); await settle(); ok(E.doc.color.filter.id === 'noir', 'на втором фото тот же фильтр');
+    click('#batch [data-v="one"]'); tab('adjust'); withDoc((n) => { n.color.adj.contrast = 0.4; }); ok(B.items[1].own, 'своя правка');
+    await A.batchOpenItem(2); await settle(); ok(!E.doc.color.adj.contrast, 'у третьего нет');
+    click('#batch [data-v="all"]'); await A.applyTemplate(PXTemplates.LIST[0].id); ok(JSON.stringify(B.common) === JSON.stringify(A.recipeFromDoc(E.doc)), 'шаблон стал общим');
+    await A.batchOpenItem(0); await settle(); ok(JSON.stringify(A.recipeFromDoc(E.doc)) === JSON.stringify(B.common), 'шаблон на первом');
+    const got = []; let last = 0;
+    await A.batchExportAll(async (fs) => { got.push(...fs); }, (p) => { ok(p >= last - 1e-9); last = p; });
+    ok(got.length === 3 && got[1].name === 'p1-pixa.jpg', 'три файла');
+    const d = await Promise.all(got.map((f) => decode(f))); ok(d[0].width === 700 && d[1].width === 500 && d[2].width === 640, 'полное разрешение');
+    ok(B.items[1].doc.color.adj.contrast === 0.4, 'своя правка осталась');
+    A.closeEditor(); ok(!E.batch && $('#batch').hidden);
   });
 
   /* ===== Этап 8: ретушь (точки лица и фигуры записаны в tests/landmarks.json — модели не нужны) ===== */

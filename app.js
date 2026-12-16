@@ -110,16 +110,16 @@
     if (E.draft) { E.doc = E.draft; E.draft = null; }
     E.effDraft = null;
     if (E.hist.push(E.doc)) scheduleSave();
-    updHist(); render();
+    updHist(); render(); batchSync();
   }
-  function setDoc(d) { E.doc = d; E.draft = null; if (E.hist.push(E.doc)) scheduleSave(); updHist(); render(); }
+  function setDoc(d) { E.doc = d; E.draft = null; if (E.hist.push(E.doc)) scheduleSave(); updHist(); render(); batchSync(); }
   function updHist() {
     $('#b-undo').disabled = !E.hist.canUndo; $('#b-redo').disabled = !E.hist.canRedo;
     let n = 0; D.walk(E.doc.layers, () => n++); $('#layers-n').textContent = E.doc.layers.length;
   }
   function undo() { E.draft = null; E.doc = E.hist.undo(); afterHistory(); }
   function redo() { E.draft = null; E.doc = E.hist.redo(); afterHistory(); }
-  function afterHistory() { if (E.sel && !D.findLayer(E.doc, E.sel)) E.sel = null; E.drawLayer = null; updHist(); scheduleSave(); render(); renderPanel(); }
+  function afterHistory() { if (E.sel && !D.findLayer(E.doc, E.sel)) E.sel = null; E.drawLayer = null; updHist(); scheduleSave(); render(); renderPanel(); batchSync(); }
 
   /* ================= рендер ================= */
   let rq = 0, rFast = false, fullT = 0;
@@ -2004,6 +2004,7 @@
   }
   $('#b-save').onclick = async () => {
     if (E.draft) { commit(); renderPanel(); }
+    if (E.batch) return batchSaveSheet();
     return saveFlow(exportFormat(), (onProgress) => exportNow({ onProgress }));
   };
   // Лист сохранения: run(onProgress) → {blob, width, height, format}; prevC — картинка для предпросмотра
@@ -2035,7 +2036,7 @@
   let saveT = 0;
   function scheduleSave() { clearTimeout(saveT); saveT = setTimeout(() => saveProject().catch((e) => console.warn('Автосохранение', e)), 2500); }
   async function saveProject() {
-    if (!E.proj || !E.src) return;
+    if (!E.proj || !E.src || E.proj.batch) return;
     clearTimeout(saveT);
     const th = U.canvas(240, Math.max(1, Math.round((240 * view.height) / Math.max(1, view.width))));
     if (view.width) th.getContext('2d').drawImage(view, 0, 0, th.width, th.height);
@@ -2053,7 +2054,7 @@
     E.hist = hist; E.doc = hist.current(); E.draft = null; E.sel = null; E.erase = []; E.drawLayer = null; E.view = { z: 1, x: 0, y: 0 }; E.split = null; E.cmp = false;
     E.an = an; E.thumbs = null; E.faceErr = null;
     $('#b-split').classList.remove('on'); applyView();
-    $('#home').classList.add('hidden'); $('#editor').classList.remove('hidden');
+    showScreen(null); $('#editor').classList.remove('hidden');
     E.tab = tab || null; E.toolStart = E.doc; setAdjMode(); renderPanel(); updHist();
     await U.nextFrame(); renderNow(false);
     if (src.downscaled) toast(`Браузер уменьшил фото при открытии до ${src.w}×${src.h} (исходник ${src.declaredW} px по ширине).`, 6000);
@@ -2062,6 +2063,7 @@
     if (E.tab === 'bg') ensureMask();
   }
   async function openBlob(blob, tab, name) {
+    if (E.batch) { E.batch = null; renderBatch(); }
     const src = await PXSource.load(blob, { maxTex: pipe.gl.maxTex });
     PXAssets.clear();
     const proj = { id: D.uid('P'), name: name || 'Фото', created: Date.now(), isNew: true };
@@ -2069,6 +2071,7 @@
     try { await saveProject(); } catch (e) { console.warn('Автосохранение недоступно', e); toast('Не удалось сохранить черновик в память телефона', 4000); }
   }
   async function openProject(id) {
+    if (E.batch) { E.batch = null; renderBatch(); }
     const rec = await PXDB.getProject(id); if (!rec) return toast('Проект не найден');
     const src = await PXSource.load(rec.source, { maxTex: pipe.gl.maxTex });
     PXAssets.clear(); await PXAssets.restore(rec.assets);
@@ -2076,9 +2079,10 @@
     if (rec.mask) { try { const bm = await createImageBitmap(rec.mask); const c = U.canvas(bm.width, bm.height); c.getContext('2d').drawImage(bm, 0, 0); an.personMask = c; } catch (e) {} }
     await startEditor(src, rec.source, { id: rec.id, name: rec.name, created: rec.created, isNew: false, orig: rec }, D.History.from(rec.hist), an, null);
   }
-  function closeEditor() { $('#editor').classList.add('hidden'); $('#home').classList.remove('hidden'); E.src = null; E.proj = null; pipe.cache.clear(); refreshProjects(); }
+  function closeEditor() { E.batch = null; renderBatch(); $('#editor').classList.add('hidden'); showScreen('home'); E.src = null; E.proj = null; pipe.cache.clear(); refreshProjects(); }
   $('#b-close').onclick = () => {
     cancelDraft();
+    if (E.batch) { if (!confirm('Выйти из пакетной обработки? Несохранённые фото пропадут.')) return; E.batch = null; renderBatch(); return closeEditor(); }
     openSheet(`<h3>Сохранить черновик?</h3><p class="note">Черновик можно будет открыть с главного экрана в «Проектах».</p>
       <button class="pri wide" data-x="save">Сохранить черновик</button><button class="ghost wide" data-x="drop">Не сохранять</button><button class="ghost wide" data-x="cancel">Отмена</button>`);
     $('#sheet').onclick = async (e) => {
@@ -2089,25 +2093,116 @@
       closeEditor();
     };
   };
+  /* ================= Проекты ================= */
+  const fmtDate = (t) => { const d = new Date(t); return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' }) + ', ' + d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }); };
+  const thumbURLs = [];
+  const thumbURL = (b) => { const u = URL.createObjectURL(b); thumbURLs.push(u); return u; };
   async function refreshProjects() {
     try {
+      while (thumbURLs.length) URL.revokeObjectURL(thumbURLs.pop());
       const list = await PXDB.listProjects(), box = $('#projects');
       $('#projects-box').hidden = !list.length;
-      box.innerHTML = list.slice(0, 30).map((p) => `<div class="proj" data-open="${p.id}"><img alt="" data-thumb="${p.id}"><small>${new Date(p.modified).toLocaleDateString('ru-RU')}</small><button class="del" data-delp="${p.id}">✕</button></div>`).join('');
-      for (const p of list.slice(0, 30)) { const img = box.querySelector(`[data-thumb="${p.id}"]`); if (img && p.thumb) img.src = URL.createObjectURL(p.thumb); }
-    } catch (e) { console.error(e); }
+      box.innerHTML = list.slice(0, 8).map((p) => `<div class="proj" data-open="${p.id}"><img alt="" data-thumb="${p.id}"><small>${new Date(p.modified).toLocaleDateString('ru-RU')}</small></div>`).join('');
+      for (const p of list.slice(0, 8)) { const img = box.querySelector(`[data-thumb="${p.id}"]`); if (img && p.thumb) img.src = thumbURL(p.thumb); }
+      {
+        $('#pj-n').textContent = list.length ? list.length + ' шт.' : ''; $('#pj-empty').hidden = !!list.length;
+        const g = $('#pj-grid');
+        g.innerHTML = list.map((p) => `<div class="pj" data-open="${p.id}"><img alt="" data-thumb="${p.id}"><div class="meta"><b>${esc(p.name || 'Фото')}</b><small>${fmtDate(p.modified)}</small><small>${p.w && p.h ? p.w + '×' + p.h : ''}</small></div><button class="more" data-pmore="${p.id}" aria-label="Действия">⋯</button></div>`).join('');
+        for (const p of list) { const img = g.querySelector(`[data-thumb="${p.id}"]`); if (img && p.thumb) img.src = thumbURL(p.thumb); }
+      }
+      return list;
+    } catch (e) { console.error(e); return []; }
   }
-  $('#projects').onclick = async (e) => {
-    const del = e.target.closest('[data-delp]');
-    if (del) { e.stopPropagation(); if (confirm('Удалить проект? Это нельзя отменить.')) { await PXDB.deleteProject(del.dataset.delp); refreshProjects(); } return; }
+  async function duplicateProject(id) {
+    const rec = await PXDB.getProject(id); if (!rec) return null;
+    const now = Date.now(), n = Object.assign({}, rec, { id: D.uid('P'), name: (rec.name || 'Фото') + ' (копия)', created: now, modified: now });
+    await PXDB.putProject(n); return n.id;
+  }
+  function projectSheet(id, name) {
+    openSheet(`<h3>${esc(name || 'Проект')}</h3><input id="pj-name" class="inp" value="${esc(name || '')}" maxlength="60">
+      <div class="btns"><button data-pj="open">Открыть</button><button data-pj="dup">Дублировать</button><button data-pj="rename">Переименовать</button><button class="danger" data-pj="del">Удалить</button></div>
+      <button class="ghost wide" data-pj="close">Закрыть</button>`);
+    $('#sheet').onclick = async (e) => {
+      const b = e.target.closest('[data-pj]'); if (!b) return; const a = b.dataset.pj;
+      if (a === 'close') return closeSheet();
+      if (a === 'open') { closeSheet(); return task('Открываю проект…', () => openProject(id)); }
+      if (a === 'dup') { await duplicateProject(id); closeSheet(); toast('Копия создана'); }
+      if (a === 'rename') { const rec = await PXDB.getProject(id); if (rec) { rec.name = $('#pj-name').value.trim() || rec.name; await PXDB.putProject(rec); } closeSheet(); }
+      if (a === 'del') { if (!confirm('Удалить проект? Это нельзя отменить.')) return; await PXDB.deleteProject(id); closeSheet(); toast('Проект удалён'); }
+      refreshProjects();
+    };
+  }
+  const projClick = async (e) => {
+    const m = e.target.closest('[data-pmore]');
+    if (m) { e.stopPropagation(); const card = m.closest('.pj'); return projectSheet(m.dataset.pmore, card && card.querySelector('b').textContent); }
     const o = e.target.closest('[data-open]'); if (o) await task('Открываю проект…', () => openProject(o.dataset.open));
   };
+  $('#projects').onclick = projClick; $('#pj-grid').onclick = projClick;
+  function showScreen(id) { for (const s of ['home', 'projscr', 'tplscr']) $('#' + s).classList.toggle('hidden', s !== id); }
+  const openProjects = () => { showScreen('projscr'); return refreshProjects(); };
+  $('#card-proj').onclick = openProjects; $('#proj-all').onclick = openProjects;
+  $('#pj-close').onclick = () => { showScreen('home'); refreshProjects(); };
+
+  /* ================= Галерея шаблонов (без фото — на образце) ================= */
+  let sample = null;
+  function sampleSrc() {
+    if (sample) return sample;
+    const W = 240, H = 300, c = U.canvas(W, H), x = c.getContext('2d');
+    let g = x.createLinearGradient(0, 0, 0, H * 0.6); g.addColorStop(0, '#6fa8dc'); g.addColorStop(1, '#f6c89f'); x.fillStyle = g; x.fillRect(0, 0, W, H);
+    x.fillStyle = '#ffe9a8'; x.beginPath(); x.arc(W * 0.75, H * 0.22, 22, 0, 7); x.fill();
+    x.fillStyle = '#4f6d5a'; x.beginPath(); x.moveTo(0, H * 0.6); x.lineTo(W * 0.3, H * 0.38); x.lineTo(W * 0.55, H * 0.55); x.lineTo(W * 0.8, H * 0.4); x.lineTo(W, H * 0.58); x.lineTo(W, H); x.lineTo(0, H); x.fill();
+    g = x.createLinearGradient(0, H * 0.6, 0, H); g.addColorStop(0, '#7a9a5a'); g.addColorStop(1, '#3d4f2c'); x.fillStyle = g; x.fillRect(0, H * 0.68, W, H);
+    x.fillStyle = '#2f3b55'; x.beginPath(); x.ellipse(W * 0.4, H * 0.95, 48, 70, 0, 0, 7); x.fill();
+    x.fillStyle = '#e0ac8a'; x.beginPath(); x.ellipse(W * 0.4, H * 0.62, 24, 30, 0, 0, 7); x.fill();
+    x.fillStyle = '#3b2a20'; x.beginPath(); x.ellipse(W * 0.4, H * 0.55, 26, 18, 0, Math.PI, 0); x.fill();
+    const m = Object.create(PXSource.prototype);
+    Object.assign(m, { id: 'sample-tpl', w: W, h: H, proxy: c, ps: 1, exif: {}, m: [1, 0, 0, 1, 0, 0] });
+    return (sample = m);
+  }
+  const galThumbs = new Map();
+  function galleryThumb(rec) {
+    const ms = sampleSrc(), d = applyRecipe(D.newDoc(), rec), P = pipe.preview(d, ms, { faces: [] }, {});
+    const c = U.canvas(pipe.gl.c.width, pipe.gl.c.height), x = c.getContext('2d'); x.drawImage(pipe.gl.c, 0, 0);
+    R.drawLayers(x, d, ms, P.base, P.S.info.flip, null);
+    return c;
+  }
+  let tgCat = null, tgPick = null;
+  function renderGallery() {
+    const cats = [['mine', 'Мои']].concat(PXTemplates.CATEGORIES.map((c) => [c.id, c.name]));
+    if (!tgCat) tgCat = PXTemplates.CATEGORIES[0].id;
+    $('#tg-cats').innerHTML = cats.map(([k, n]) => `<button class="chip ${tgCat === k ? 'on' : ''}" data-tgc="${k}">${n}</button>`).join('');
+    const list = tgCat === 'mine' ? E.myT : PXTemplates.LIST.filter((t) => t.cat === tgCat);
+    $('#tg-grid').innerHTML = list.length ? list.map((t) => `<button class="tg" data-tg="${t.id}">${t.thumb ? `<img alt="" data-tgimg="${t.id}">` : `<canvas data-tgcv="${t.id}"></canvas>`}<span>${esc(t.name)}</span></button>`).join('')
+      : '<p class="note">Своих шаблонов пока нет. В редакторе: «Шаблоны» → «Сохранить как шаблон».</p>';
+    for (const t of list) { const im = $(`[data-tgimg="${t.id}"]`); if (im) im.src = thumbURL(t.thumb); }
+    const cvs = $$('#tg-grid canvas[data-tgcv]'); let i = 0;
+    const step = () => {
+      if ($('#tplscr').classList.contains('hidden')) return;
+      const cv = cvs[i++]; if (!cv) return;
+      const id = cv.dataset.tgcv; let c = galThumbs.get(id);
+      if (!c) { const t = PXTemplates.get(id); if (t) { try { c = galleryThumb(t.rec); galThumbs.set(id, c); } catch (e) { console.error(e); } } }
+      if (c) { cv.width = c.width; cv.height = c.height; cv.getContext('2d').drawImage(c, 0, 0); }
+      setTimeout(step, 0);
+    };
+    step();
+  }
+  $('#card-tpl').onclick = () => { showScreen('tplscr'); renderGallery(); };
+  $('#tg-close').onclick = () => showScreen('home');
+  $('#tg-cats').onclick = (e) => { const b = e.target.closest('[data-tgc]'); if (b) { tgCat = b.dataset.tgc; renderGallery(); } };
+  // шаблон → выбрать фото → открыть с применённым шаблоном
+  $('#tg-grid').onclick = (e) => { const b = e.target.closest('[data-tg]'); if (!b) return; tgPick = b.dataset.tg; startTab = 'tpl:' + tgPick; $('#f-one').click(); };
+  async function openWithTemplate(blob, id, name) {
+    await openBlob(blob, null, name); showScreen(null);
+    const t = tplById(id); if (!t) return;
+    setDoc(applyRecipe(D.clone(E.doc), t.rec)); renderNow(false); toast('Шаблон «' + t.name + '» применён. Отменить — ↶');
+  }
 
   /* ================= главный экран ================= */
   let startTab = null;
   $$('[data-start]').forEach((b) => (b.onclick = () => { startTab = b.dataset.start || null; $('#f-one').click(); }));
   $('#f-one').onchange = async (e) => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    if (startTab && startTab.startsWith('tpl:')) { const id = startTab.slice(4); startTab = null; return task('Открываю фото…', () => openWithTemplate(f, id, f.name)); }
     await task('Открываю фото…', () => openBlob(f, startTab, f.name));
   };
   $('#f-cube').onchange = async (e) => {
@@ -2115,18 +2210,132 @@
     try { const r = await importCube(f); E.fcat = 'mine'; const n = D.clone(E.doc); n.color.filter = { id: r.id, k: 1 }; setDoc(n); renderPanel(); toast(`LUT «${r.name}» (${r.size}³) добавлен в «Мои»`); }
     catch (err) { toast('Не удалось прочитать .cube: ' + err.message, 5000); }
   };
+  // Коллаж: цвет ячейки считает тот же движок, что и редактор
+  PX.collage.grade = (im, color) => {
+    if (!im._gid) im._gid = D.uid('G');
+    const m = Object.create(PXSource.prototype);
+    Object.assign(m, { id: 'cell:' + im._gid, w: im.width, h: im.height, proxy: im, ps: 1, exif: {}, m: [1, 0, 0, 1, 0, 0] });
+    const d = D.newDoc(); d.color = Object.assign(d.color, D.clone(color));
+    pipe.preview(d, m, { faces: [] }, {});
+    const c = U.canvas(pipe.gl.c.width, pipe.gl.c.height); c.getContext('2d').drawImage(pipe.gl.c, 0, 0);
+    return c;
+  };
+  PX.toast = toast;
+  async function openCollage(fs) {
+    await task('Готовлю коллаж…', () => PX.collage.open(fs, async (c) => {
+      const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95)); c.width = 0;
+      await task('Открываю коллаж…', () => openBlob(blob, null, 'Коллаж'));
+    }));
+  }
   $('#card-collage').onclick = () => {
     const inp = $('#f-many');
-    inp.onchange = async () => {
-      const fs = Array.from(inp.files || []); inp.value = ''; if (!fs.length) return;
-      await task('Готовлю коллаж…', () => PX.collage.open(fs, async (c) => {
-        const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
-        await task('Открываю коллаж…', () => openBlob(blob, null, 'Коллаж'));
-      }));
-    };
+    inp.onchange = async () => { const fs = Array.from(inp.files || []); inp.value = ''; if (fs.length) await openCollage(fs); };
     inp.click();
   };
   PX.collage.onClose = () => {};
+
+  /* ================= Пакетная обработка ================= */
+  // Все фото держатся как файлы; открыто одно. Режим «Все фото»: правки (фильтр, настройка, эффекты, рамка, тексты)
+  // переносятся на все фото без своих правок. «Только это»: правки только этого фото (у него появляется своя метка).
+  const BATCH_MAX = 50;
+  const strip = (d) => { const n = D.clone(d); n.color = { adj: {}, filter: { id: 'none', k: 1 } }; n.ops = n.ops.filter((o) => o.type !== 'effect'); n.layers = n.layers.filter((l) => l.kind !== 'text' && l.kind !== 'sticker'); n.frame = { type: 'none', pct: 0.04, color: '#ffffff' }; return n; };
+  const batchDoc = (it) => (it.own ? it.doc : applyRecipe(strip(it.doc || D.newDoc()), E.batch.common));
+  function batchSync() {
+    const B = E.batch; if (!B || !E.src) return;
+    const it = B.items[B.cur]; it.doc = E.doc;
+    if (B.mode === 'one') { if (JSON.stringify(recipeFromDoc(E.doc)) !== JSON.stringify(B.common)) it.own = true; }
+    else if (!it.own) B.common = recipeFromDoc(E.doc);
+    renderBatch();
+  }
+  function renderBatch() {
+    const B = E.batch, el = $('#batch'); el.hidden = !B; if (!B) { el.innerHTML = ''; return; }
+    el.innerHTML = `<div class="bth">${B.items.map((it, i) => `<button class="bt ${i === B.cur ? 'on' : ''}" data-bi="${i}" aria-label="Фото ${i + 1}"><canvas data-bthumb="${i}"></canvas>${it.own ? '<i></i>' : ''}</button>`).join('')}</div>
+      <div class="seg" data-bmode><button class="${B.mode === 'all' ? 'on' : ''}" data-v="all">Все фото</button><button class="${B.mode === 'one' ? 'on' : ''}" data-v="one">Только это</button></div>`;
+    B.items.forEach((it, i) => { const cv = el.querySelector(`[data-bthumb="${i}"]`); if (cv && it.thumb) { cv.width = it.thumb.width; cv.height = it.thumb.height; cv.getContext('2d').drawImage(it.thumb, 0, 0); } });
+  }
+  async function batchOpenItem(i) {
+    const B = E.batch; if (i === B.cur && E.src) return;
+    if (E.draft) commit();
+    if (E.src) { const cur = B.items[B.cur]; cur.doc = E.doc; cur.an = E.an; cur.hist = E.hist; }
+    B.cur = i; const it = B.items[i], tab = E.tab;
+    const src = await PXSource.load(it.blob, { maxTex: pipe.gl.maxTex });
+    const doc = batchDoc(it), hist = it.hist || new D.History(doc);
+    if (JSON.stringify(hist.current()) !== JSON.stringify(doc)) hist.push(doc);
+    pipe.cache.clear();
+    await startEditor(src, it.blob, { id: 'batch-' + i, name: it.name, created: Date.now(), isNew: true, batch: true }, hist, it.an || { faces: undefined, poses: undefined, personMask: null, maskBlob: null }, tab);
+    renderBatch();
+  }
+  async function openBatch(files) {
+    files = Array.from(files).filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|heic|heif|webp)$/i.test(f.name || ''));
+    if (!files.length) return;
+    if (files.length > BATCH_MAX) toast(`Можно до ${BATCH_MAX} фото — взяты первые ${BATCH_MAX}`);
+    files = files.slice(0, BATCH_MAX);
+    const items = [];
+    for (const f of files) {
+      let thumb = null; try { const s = await PXSource.load(f, { maxTex: 1024 }); thumb = U.fit(s.proxy, 96); if (thumb !== s.proxy) s.proxy.width = 0; } catch (e) { console.warn(e); continue; }
+      items.push({ blob: f, name: f.name || 'фото', thumb, doc: null, own: false, an: null, hist: null });
+    }
+    if (!items.length) return toast('Не удалось открыть фото');
+    E.batch = { items, cur: -1, mode: 'all', common: recipeFromDoc(D.newDoc()) };
+    E.src = null; await batchOpenItem(0);
+    toast(`Пакетная обработка: ${items.length} фото. Правки в режиме «Все фото» применяются ко всем.`, 4500);
+  }
+  $('#batch').onclick = async (e) => {
+    const b = e.target.closest('[data-bi]'); if (b) return task('Открываю фото…', () => batchOpenItem(+b.dataset.bi));
+    const m = e.target.closest('[data-bmode] button'); if (!m) return;
+    const B = E.batch; B.mode = m.dataset.v;
+    if (B.mode === 'all') { const it = B.items[B.cur]; if (it.own && confirm('У этого фото свои правки. Сделать как у всех?')) { it.own = false; setDoc(applyRecipe(strip(E.doc), B.common)); } }
+    renderBatch();
+  };
+  $('#card-batch').onclick = () => {
+    const inp = $('#f-many');
+    inp.onchange = async () => { const fs = Array.from(inp.files || []); inp.value = ''; if (fs.length) await task('Открываю фото…', () => openBatch(fs)); };
+    inp.click();
+  };
+  // Сохранение всех: по одному фото в полном разрешении; готовые файлы отдаются частями (≤ 8 фото или ≤ 150 МБ),
+  // чтобы на телефоне не держать в памяти все сразу. onChunk(files) — отдать часть (лист «Поделиться» или скачивание).
+  async function batchExportAll(onChunk, onProgress) {
+    const B = E.batch; if (E.draft) commit(); batchSync();
+    const fmtOf = (d) => (E.prefs.format === 'auto' ? (D.hasAlpha(d) ? 'png' : 'jpeg') : E.prefs.format);
+    let chunk = [], bytes = 0, done = 0;
+    for (let i = 0; i < B.items.length; i++) {
+      const it = B.items[i], doc = i === B.cur ? E.doc : batchDoc(it);
+      const src = i === B.cur ? E.src : await PXSource.load(it.blob, { maxTex: pipe.gl.maxTex });
+      const an = i === B.cur ? E.an : it.an || { faces: [], poses: [], personMask: null };
+      const fmt = fmtOf(doc);
+      const r = await pipe.export(doc, src, an, { format: fmt, quality: E.prefs.jpegQ, hd: E.prefs.quality === 'hd' }, (p) => onProgress && onProgress((i + p) / B.items.length, i));
+      if (src !== E.src && src.proxy) src.proxy.width = 0;
+      const base = (it.name || 'фото').replace(/\.[^.]+$/, '');
+      chunk.push(new File([r.blob], `${base}-pixa.${fmt === 'png' ? 'png' : 'jpg'}`, { type: r.blob.type })); bytes += r.blob.size; done++;
+      if (chunk.length >= 8 || bytes > 150 * 1048576 || i === B.items.length - 1) { await onChunk(chunk, done, B.items.length); chunk = []; bytes = 0; }
+    }
+    if (E.src) renderNow(false);
+  }
+  function batchSaveSheet() {
+    const B = E.batch, n = B.items.length;
+    openSheet(`<h3>Сохранение</h3><button class="pri wide" data-bs="all">Сохранить все (${n})</button><button class="ghost wide" data-bs="one">Только это фото</button><button class="ghost wide" data-bs="close">Отмена</button>`);
+    $('#sheet').onclick = async (e) => {
+      const b = e.target.closest('[data-bs]'); if (!b) return; const a = b.dataset.bs;
+      if (a === 'close') return closeSheet();
+      if (a === 'one') { closeSheet(); return saveFlow(exportFormat(), (onProgress) => exportNow({ onProgress })); }
+      openSheet(`<h3>Сохраняю ${n} фото</h3><p class="note" id="bs-info">Фото 1 из ${n}…</p><div class="progress"><i id="bs-bar"></i></div><div id="bs-act"></div>`);
+      const t0 = performance.now();
+      try {
+        await batchExportAll(async (files, done, total) => {
+          const act = $('#bs-act'); if (!act) return;
+          await new Promise((res) => {
+            act.innerHTML = `<button class="pri wide" id="bs-share">Сохранить в «Фото»: ${files.length} шт. (${done - files.length + 1}–${done} из ${total})</button><p class="note">В окне «Поделиться» выберите «Сохранить изображения».</p>`;
+            $('#bs-share').onclick = async () => {
+              try { if (navigator.canShare && navigator.canShare({ files })) await navigator.share({ files }); else for (const f of files) { const a2 = document.createElement('a'); a2.href = URL.createObjectURL(f); a2.download = f.name; document.body.appendChild(a2); a2.click(); a2.remove(); setTimeout(() => URL.revokeObjectURL(a2.href), 60000); } }
+              catch (err) { if (!err || err.name !== 'AbortError') console.warn(err); }
+              act.innerHTML = ''; res();
+            };
+          });
+        }, (p, i) => { const bar = $('#bs-bar'); if (bar) bar.style.width = Math.round(p * 100) + '%'; const inf = $('#bs-info'); if (inf) inf.textContent = `Фото ${i + 1} из ${n}…`; });
+        if ($('#bs-info')) { $('#bs-bar').style.width = '100%'; $('#bs-info').textContent = `Готово: ${n} фото за ${((performance.now() - t0) / 1000).toFixed(0)} с.`; $('#bs-act').innerHTML = '<button class="ghost wide" id="bs-close">Закрыть</button>'; $('#bs-close').onclick = closeSheet; }
+      } catch (err) { console.error(err); if ($('#bs-info')) $('#bs-info').textContent = 'Ошибка: ' + err.message; }
+    };
+  }
   PXText.init();
   PXText.onLoad = () => { if (E.src) render(); if (E.tab === 'text') drawTextThumbs(); if (E.tab === 'draw') drawBrushPrev(); };
 
@@ -2141,6 +2350,6 @@
   })();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !/[?&]nosw\b/.test(location.search)) navigator.serviceWorker.register('sw.js').catch(() => {});
 
-  window.PXApp = { newText, toText, palette, pickAt, renderPanel, saveFlow, cutState, cutQuick, cutAuto, addShape, toolOk, toolNo, applyDraft: () => { commit(); renderPanel(); }, cancelDraftUI: () => { cancelDraft(); renderPanel(); }, applyRecipe, recipeFromDoc, importCube, saveTemplate, copyEdits, pasteEdits, applyTemplate, toggleFav, E, pipe, openBlob, openProject, exportNow, setTab, commit, setDoc, renderNow, undo, redo, saveProject, closeEditor, cur };
+  window.PXApp = { openBatch, batchOpenItem, batchExportAll, batchSync, openProjects, duplicateProject, refreshProjects, renderGallery, galleryThumb, openWithTemplate, openCollage, showScreen, newText, toText, palette, pickAt, renderPanel, saveFlow, cutState, cutQuick, cutAuto, addShape, toolOk, toolNo, applyDraft: () => { commit(); renderPanel(); }, cancelDraftUI: () => { cancelDraft(); renderPanel(); }, applyRecipe, recipeFromDoc, importCube, saveTemplate, copyEdits, pasteEdits, applyTemplate, toggleFav, E, pipe, openBlob, openProject, exportNow, setTab, commit, setDoc, renderNow, undo, redo, saveProject, closeEditor, cur };
   if (/[?&]test\b/.test(location.search)) { const s = document.createElement('script'); s.src = 'tests.js?' + Date.now(); document.body.appendChild(s); }
 })();

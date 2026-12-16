@@ -202,3 +202,28 @@ input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#
 #whm{position:absolute;width:18px;height:18px;margin:-9px 0 0 -9px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px #0008;pointer-events:none}
 .tin{width:100%;box-sizing:border-box;background:var(--bg3);color:var(--tx);border:1px solid #fff2;border-radius:10px;padding:9px 12px;font-size:15px}
 #txt{font-size:16px}
+
+/* этап 9: главный экран, проекты, галерея шаблонов, коллаж, пакетная обработка */
+.sect-row{display:flex;align-items:center;justify-content:space-between;margin:26px 0 10px}.sect-row .sect{margin:0}
+.proj-strip{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}.proj-strip::-webkit-scrollbar{display:none}
+.proj-strip .proj{flex:none;width:96px}
+.ttl{font-size:17px;margin-left:4px}
+.scr-body{flex:1;min-height:0;overflow-y:auto;padding:8px 12px calc(var(--safe-b) + 16px);-webkit-overflow-scrolling:touch}
+.pj-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.pj{background:var(--bg2);border:1px solid var(--line);border-radius:14px;overflow:hidden;text-align:left;position:relative}
+.pj img{width:100%;aspect-ratio:1;object-fit:cover;display:block;background:var(--bg3)}
+.pj .meta{padding:7px 9px 9px;display:flex;flex-direction:column;gap:2px}.pj .meta b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pj .meta small{color:var(--tx2);font-size:11px}
+.pj .more{position:absolute;right:6px;top:6px;width:30px;height:30px;border-radius:15px;background:#000b;color:#fff;font-size:16px}
+#tg-cats{padding:4px 12px 8px;flex:none}
+.tg-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px}
+.tg{background:var(--bg2);border-radius:12px;overflow:hidden;text-align:center;border:1px solid var(--line)}
+.tg canvas,.tg img{width:100%;aspect-ratio:4/5;display:block;object-fit:cover;background:var(--bg3)}.tg span{display:block;font-size:12px;padding:5px 4px 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lay.free{font-size:20px;color:var(--tx);display:grid;place-items:center}
+.tx{flex:none;width:64px;text-align:center;background:none;padding:0}.tx canvas{width:56px;height:56px;border-radius:10px;border:2px solid transparent;display:block;margin:0 auto}.tx.on canvas{border-color:var(--ac)}.tx span{font-size:10px;color:var(--tx2);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#cpanel{max-height:44vh;overflow-y:auto}
+#batch{flex:none;display:flex;align-items:center;gap:8px;padding:4px 10px 6px;background:var(--bg)}
+#batch .bth{display:flex;gap:6px;overflow-x:auto;flex:1;scrollbar-width:none}#batch .bth::-webkit-scrollbar{display:none}
+#batch .bt{flex:none;width:44px;height:44px;border-radius:9px;overflow:hidden;border:2px solid transparent;position:relative;padding:0;background:var(--bg3)}
+#batch .bt.on{border-color:var(--ac)}#batch .bt canvas{width:100%;height:100%;object-fit:cover;display:block}
+#batch .bt i{position:absolute;right:2px;bottom:2px;width:9px;height:9px;border-radius:5px;background:#ffd60a;box-shadow:0 0 0 1.5px #000}
+#batch .seg{margin:0;flex:none}#batch .seg button{padding:6px 9px;font-size:12px}

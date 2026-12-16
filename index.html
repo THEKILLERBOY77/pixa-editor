@@ -23,18 +23,33 @@
     <p class="tag">Фото обрабатываются только на этом телефоне.</p>
     <div class="cards">
       <button class="card big" data-start="quick"><i><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18v14H3zM8 10a1.5 1.5 0 1 0 0 .01M21 15l-5-5L5 19"/></svg></i><b>Редактировать</b><small>Открыть фото из галереи</small></button>
-      <button class="card" data-start="retouch"><i><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M8.5 14a4 4 0 0 0 7 0M9 9.5h.01M15 9.5h.01"/></svg></i><b>Ретушь</b><small>Кожа, глаза, зубы</small></button>
+      <button class="card" id="card-collage"><i><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z"/></svg></i><b>Коллаж</b><small>До 20 фото, 200+ раскладок</small></button>
+      <button class="card" id="card-batch"><i><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h13v13H7zM4 4h13M4 4v13"/></svg></i><b>Пакетная обработка</b><small>Одни правки — до 50 фото</small></button>
       <button class="card" data-start="erase"><i><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 3l5 5-11 11H5v-5zM13 6l5 5M5 21h14"/></svg></i><b>Удалить объект</b><small>Закрасить лишнее</small></button>
-      <button class="card" id="card-collage"><i><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h8v8H3zM13 3h8v5h-8zM13 10h8v11h-8zM3 13h8v8H3z"/></svg></i><b>Коллаж</b><small>2–9 фото</small></button>
+      <button class="card" data-start="retouch"><i><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M8.5 14a4 4 0 0 0 7 0M9 9.5h.01M15 9.5h.01"/></svg></i><b>Ретушь</b><small>Лицо, макияж, фигура</small></button>
       <button class="card" data-start="bg"><i><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18v14H3zM12 8a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4M7.5 19c.5-3 2.4-5 4.5-5s4 2 4.5 5"/></svg></i><b>Фон</b><small>Убрать, заменить, размыть</small></button>
-      <button class="card" data-start="templates"><i><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg></i><b>Шаблоны</b><small>64 готовых стиля</small></button>
+      <button class="card" id="card-tpl"><i><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg></i><b>Шаблоны</b><small>Готовые стили и «Мои»</small></button>
+      <button class="card" id="card-proj"><i><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h7l2 2h9v10H3zM3 7V5h6l2 2"/></svg></i><b>Проекты</b><small>Черновики: открыть, копия</small></button>
     </div>
     <div id="projects-box" hidden>
-      <h3 class="sect">Проекты</h3>
-      <div id="projects" class="proj-grid"></div>
+      <div class="sect-row"><h3 class="sect">Недавние проекты</h3><button class="txt" id="proj-all">Все</button></div>
+      <div id="projects" class="proj-strip"></div>
     </div>
     <p class="hint">Установить как приложение: Safari → «Поделиться» → «На экран “Домой”».</p>
   </div>
+</div>
+
+<!-- ПРОЕКТЫ -->
+<div id="projscr" class="screen hidden">
+  <header class="top"><button id="pj-close" class="ic" aria-label="Назад"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button><b class="ttl">Проекты</b><div class="sp"></div><span class="note" id="pj-n"></span></header>
+  <main class="scr-body"><div id="pj-grid" class="pj-grid"></div><p class="note" id="pj-empty" hidden>Черновиков пока нет. Всё, что вы редактируете, сохраняется здесь само.</p></main>
+</div>
+
+<!-- ГАЛЕРЕЯ ШАБЛОНОВ -->
+<div id="tplscr" class="screen hidden">
+  <header class="top"><button id="tg-close" class="ic" aria-label="Назад"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button><b class="ttl">Шаблоны</b><div class="sp"></div></header>
+  <div class="scroll" id="tg-cats"></div>
+  <main class="scr-body"><div id="tg-grid" class="tg-grid"></div></main>
 </div>
 
 <!-- РЕДАКТОР -->
@@ -48,6 +63,7 @@
     <button id="b-more" class="ic" aria-label="Дополнительно"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
     <button id="b-save" class="pri">Сохранить</button>
   </header>
+  <div id="batch" hidden></div>
   <main id="stage">
     <div id="wrap">
       <canvas id="view"></canvas>

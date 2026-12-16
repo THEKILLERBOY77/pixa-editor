@@ -5,7 +5,7 @@ test('главный экран открывается без ошибок', asy
   const errors = watchErrors(page);
   await page.goto('index.html');
   await expect(page.locator('.logo')).toHaveText('Pixa');
-  await expect(page.locator('#home .card')).toHaveCount(6);
+  await expect(page.locator('#home .card')).toHaveCount(8);
   await page.waitForTimeout(500);
   expect(errors).toEqual([]);
 });
