@@ -329,7 +329,8 @@
   // Матрица объекта: локальная аффинная аппроксимация base в точке объекта (точна без перспективы)
   function objMatrix(base, l, env) {
     const x = l.x * env.sw, y = l.y * env.sh;
-    let m = M.chain(P3.jac(base, x, y), M.T(x, y), M.R(l.rot || 0), M.S(l.scale || 1));
+    const sc = l.scale || 1;
+    let m = M.chain(P3.jac(base, x, y), M.T(x, y), M.R(l.rot || 0), M.S(sc * (l.sx || 1), sc)); // sx — растяжение по ширине (текст)
     if (env.flip && (l.kind === 'text' || l.kind === 'sticker')) m = M.mul(m, M.S(-1, 1)); // текст остаётся читаемым
     return m;
   }

@@ -1,4 +1,4 @@
-const VER = 'pixa-v12';
+const VER = 'pixa-v13';
 const SHELL = ['./', 'index.html', 'style.css', 'util.js', 'gl.js', 'beauty.js', 'effects.js', 'ai.js', 'collage.js', 'app.js', 'content/filters.js', 'content/templates.js', 'core/geom.js', 'core/exif.js', 'core/doc.js', 'core/db.js', 'core/source.js', 'core/render.js', 'core/heal.js', 'core/layers.js', 'core/text.js', 'core/retouch.js', 'core/brushes.js', 'content/textstyles.js', 'fonts/fonts.json', 'core/inpaint.worker.js', 'core/png-stream.js', 'core/encode.worker.js', 'vendor/jpeg-stream/jpeg-stream.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 // нейросети MediaPipe (~23 МБ) — в репозитории; кэшируются при установке, вариант без SIMD — по требованию
 const MPC = 'pixa-mp-0.10.14'; // отдельный кэш: не перекачивается при каждом обновлении приложения
@@ -28,8 +28,10 @@ self.addEventListener('fetch', (e) => {
       return res;
     })));
   } else {
+    // без сети: точное совпадение, затем без ?параметров; для страницы — index.html
     e.respondWith(fetch(req).then((res) => {
-      const copy = res.clone(); caches.open(VER).then((c) => c.put(req, copy)); return res;
-    }).catch(() => caches.match(req)));
+      if (res.ok) { const copy = res.clone(); caches.open(VER).then((c) => c.put(req, copy)); }
+      return res;
+    }).catch(async () => (await caches.match(req)) || (await caches.match(req, { ignoreSearch: true })) || (req.mode === 'navigate' ? caches.match('index.html') : Response.error())));
   }
 });

@@ -1125,6 +1125,76 @@
     await waitFor(() => { const o = E.doc.ops.find((x) => x.type === 'retouch' && !x.quick); return o && o.per[0].auto >= 0.5 && $('#busy').hidden; }, 10000, 'улучшение');
   });
   /* ===== нейросети (нужен интернет) ===== */
+  /* ===== Этап 10: то, что было «реализовано, без автотеста» ===== */
+  // касание в точку холста (px холста), а не в долях
+  const ptrC = (type, x, y, id) => { const v = $('#view'); ptr(type, x / v.width, y / v.height, id); };
+  await test('Рамка объекта: ✕ удаляет, +1 дублирует, ↻ поворачивает и масштабирует, боковой маркер растягивает', async () => {
+    await A.openBlob(await jpeg(900, 700), 'text', 'рамка'); await settle();
+    withDoc((n) => { n.layers.push(D.newLayer('text', { x: 0.5, y: 0.5, size: 0.08, rot: 0, scale: 1, text: 'Рамка', color: '#fff', font: 0 })); });
+    const id = E.doc.layers[0].id; E.sel = id; A.renderNow(false);
+    let H = A.objHandles(E.doc.layers[0]);
+    // +1
+    ptrC('pointerdown', H.dup[0], H.dup[1], 1); ptrC('pointerup', H.dup[0], H.dup[1], 1);
+    ok(E.doc.layers.length === 2 && E.sel !== id, 'копия выбрана'); const id2 = E.sel; near(E.doc.layers[1].x, 0.53, 1e-9);
+    // ↻: тянем маркер дальше от центра и вбок
+    H = A.objHandles(E.doc.layers[1]); const c = H.c, d = [H.rot[0] - c[0], H.rot[1] - c[1]];
+    const to = [c[0] + d[0] * 1.5 * Math.cos(0.5) - d[1] * 1.5 * Math.sin(0.5), c[1] + d[0] * 1.5 * Math.sin(0.5) + d[1] * 1.5 * Math.cos(0.5)];
+    ptrC('pointerdown', H.rot[0], H.rot[1], 1); ptrC('pointermove', to[0], to[1], 1); ptrC('pointerup', to[0], to[1], 1);
+    const l2 = E.doc.layers[1]; near(l2.scale, 1.5, 0.02); near(l2.rot, 0.5, 0.02);
+    // боковой: растянуть в 2 раза по ширине
+    H = A.objHandles(l2); const ax = [H.str[0] - H.c[0], H.str[1] - H.c[1]], w0 = PXRender.measure(l2, { sw: E.src.w, sh: E.src.h, long: Math.max(E.src.w, E.src.h) })[0];
+    ptrC('pointerdown', H.str[0], H.str[1], 1); ptrC('pointermove', H.c[0] + ax[0] * 2, H.c[1] + ax[1] * 2, 1); ptrC('pointerup', H.c[0] + ax[0] * 2, H.c[1] + ax[1] * 2, 1);
+    near(E.doc.layers[1].sx, 2, 0.03); ok(E.doc.layers[1].scale === l2.scale, 'масштаб не тронут');
+    const h2 = A.objHandles(E.doc.layers[1]); ok(Math.hypot(h2.str[0] - h2.c[0], h2.str[1] - h2.c[1]) > Math.hypot(ax[0], ax[1]) * 1.8, 'рамка шире');
+    // растянутый текст на тайлах экспорта = превью
+    const ex = await A.exportNow({ format: 'png', tile: 200 }), one = await A.exportNow({ format: 'png' }); { const r = diff(await decode(ex.blob), await decode(one.blob), 3); ok(r.over / r.n < 0.002, 'тайлы ' + JSON.stringify(r)); }
+    // ✕
+    H = A.objHandles(E.doc.layers[1]); ptrC('pointerdown', H.del[0], H.del[1], 1); ptrC('pointerup', H.del[0], H.del[1], 1);
+    ok(E.doc.layers.length === 1 && E.doc.layers[0].id === id && !E.sel, 'удалена копия');
+    click('#b-undo'); ok(E.doc.layers.length === 2, '↶ возвращает'); ok(E.doc.layers.some((x) => x.id === id2));
+    // фигура растягивается шириной, не sx
+    withDoc((n) => { n.layers = [D.newLayer('shape', { shape: 'rect', x: 0.5, y: 0.5, w: 0.2, h: 0.2, rot: 0, scale: 1, fill: '#f00' })]; }); A.setTab('shapes'); E.sel = E.doc.layers[0].id; A.renderNow(false);
+    H = A.objHandles(E.doc.layers[0]); const a2 = [H.str[0] - H.c[0], H.str[1] - H.c[1]];
+    ptrC('pointerdown', H.str[0], H.str[1], 1); ptrC('pointermove', H.c[0] + a2[0] * 1.5, H.c[1] + a2[1] * 1.5, 1); ptrC('pointerup', H.c[0] + a2[0] * 1.5, H.c[1] + a2[1] * 1.5, 1);
+    ok(!E.doc.layers[0].sx && E.doc.layers[0].w > 0.28, 'ширина ' + E.doc.layers[0].w);
+  });
+  await test('Слои: блокировка (не выбирается и не двигается касанием) и удаление из панели', async () => {
+    withDoc((n) => { n.layers = [D.newLayer('text', { x: 0.5, y: 0.5, size: 0.1, rot: 0, scale: 1, text: 'Замок', color: '#fff', font: 0 })]; }); A.setTab('text'); E.sel = null; A.renderNow(false);
+    const id = E.doc.layers[0].id;
+    click('#b-layers'); click(`[data-lact="lock"][data-id="${id}"]`); ok(E.doc.layers[0].locked, 'заблокирован'); click('[data-lact="close"]');
+    E.sel = null; ptr('pointerdown', 0.5, 0.5, 1); ptr('pointermove', 0.7, 0.6, 1); ptr('pointerup', 0.7, 0.6, 1);
+    ok(E.sel !== id && E.doc.layers[0].x === 0.5, 'касание проходит мимо');
+    click('#b-layers'); click(`[data-lact="lock"][data-id="${id}"]`); ok(!E.doc.layers[0].locked);
+    click(`[data-pick="${id}"]`); click('[data-lact="del"]'); ok(!E.doc.layers.length, 'удалён'); click('[data-lact="close"]');
+    click('#b-undo'); ok(E.doc.layers.length === 1);
+  });
+  await test('Жесты: щипок — зум, два пальца — сдвиг, двойной тап — вписать', async () => {
+    if (!E.src) { await A.openBlob(await jpeg(900, 700), null, 'жесты'); await settle(); }
+    A.setTab(null); E.view = { z: 1, x: 0, y: 0 };
+    const r0 = $('#view').getBoundingClientRect();
+    const ptr = (type, xf, yf, id) => (type === 'pointerdown' ? document.elementFromPoint(r0.left + xf * r0.width, r0.top + yf * r0.height) || $('#stage') : $('#stage')).dispatchEvent(new PointerEvent(type, { pointerId: id, clientX: r0.left + xf * r0.width, clientY: r0.top + yf * r0.height, bubbles: true, isPrimary: id === 1 })); // экранные точки не зависят от зума
+    ptr('pointerdown', 0.4, 0.5, 1); ptr('pointerdown', 0.6, 0.5, 2); ptr('pointermove', 0.3, 0.5, 1); ptr('pointermove', 0.7, 0.5, 2);
+    near(E.view.z, 2, 0.05); ptr('pointermove', 0.35, 0.6, 1); ptr('pointermove', 0.75, 0.6, 2); ok(E.view.y > 5, 'сдвиг двумя пальцами');
+    ptr('pointerup', 0.35, 0.6, 1); ptr('pointerup', 0.75, 0.6, 2); ok(E.view.z > 1.9, 'зум остался');
+    ok($('#wrap').style.transform.includes('scale'), 'на экране');
+    const y0 = E.view.y; ptr('pointerdown', 0.5, 0.5, 3); ptr('pointermove', 0.5, 0.3, 3); ptr('pointerup', 0.5, 0.3, 3); ok(E.view.y < y0, 'одним пальцем при зуме — сдвиг');
+    await new Promise((r) => setTimeout(r, 320));
+    ptr('pointerdown', 0.5, 0.5, 4); ptr('pointerup', 0.5, 0.5, 4); ptr('pointerdown', 0.5, 0.5, 5); ptr('pointerup', 0.5, 0.5, 5);
+    ok(E.view.z === 1 && !E.view.x && !E.view.y, 'вписано'); ok(!$('#wrap').style.transform);
+  });
+  await test('Потеря WebGL-контекста: восстановление и та же картинка', async () => {
+    if (!E.src) { await A.openBlob(await jpeg(900, 700), null, 'gl'); await settle(); }
+    withDoc((n) => { n.layers = []; n.color.filter = { id: PXFilters.LIST[6].id, k: 1 }; n.color.adj.exposure = 0.3; n.ops = [{ id: 'e', type: 'effect', fx: 'glow', s: 0.6 }]; }); await settle();
+    const before = U.canvas($('#view').width, $('#view').height); before.getContext('2d').drawImage($('#view'), 0, 0);
+    const gl = A.pipe.gl, ctx = gl.c.getContext('webgl2') || gl.c.getContext('webgl'), ext = ctx.getExtension('WEBGL_lose_context'); ok(ext, 'расширение есть');
+    ext.loseContext(); await waitFor(() => gl.lost, 3000, 'контекст потерян');
+    A.renderNow(false); // без контекста — без ошибок
+    ext.restoreContext(); await waitFor(() => !gl.lost, 5000, 'восстановлен'); await settle(); await settle();
+    const r = diff(before, $('#view'), 3); ok(r.over / r.n < 0.002, 'та же картинка ' + JSON.stringify(r));
+    const ex = await A.exportNow({ format: 'jpeg' }); ok(ex.width === E.src.w, 'экспорт после восстановления');
+    await PXDB.deleteProject(E.proj.id);
+  });
+
   if (withModels) {
     let portrait = null;
     await test('Модели: портрет загружается', async () => {

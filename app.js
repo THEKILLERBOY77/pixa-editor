@@ -172,9 +172,35 @@
       uctx.strokeStyle = '#c8f53d'; uctx.lineWidth = 2 * k / sc; uctx.setLineDash([8 * k / sc, 6 * k / sc]);
       uctx.strokeRect(-w / 2 - pad, -h / 2 - pad, w + 2 * pad, h + 2 * pad);
       uctx.restore();
+      if (!l.locked) drawHandles(objHandles(l), k);
     }
     drawAdjustUI(k);
   }
+  // Маркеры рамки объекта (в px холста): ✕ удалить, +1 дублировать, ↻ поворот и масштаб, боковой — растянуть по ширине
+  function objHandles(l) {
+    const en = env(), [w, h] = R.measure(l, en), m = R.objMatrix(E.P.base, l, en), k = view.width / Math.max(1, view.getBoundingClientRect().width), pad = 8 * k / M.scale(m);
+    const at = (x, y) => M.apply(m, x, y), X = w / 2 + pad, Y = h / 2 + pad;
+    return { del: at(-X, -Y), dup: at(X, -Y), rot: at(X, Y), str: at(X, 0), c: at(0, 0), m, w, h, X, Y, r: 15 * k };
+  }
+  function drawHandles(H, k) {
+    const dot = (p, fill, txt, col) => { uctx.beginPath(); uctx.arc(p[0], p[1], H.r, 0, 7); uctx.fillStyle = fill; uctx.fill(); uctx.lineWidth = 1.5 * k; uctx.strokeStyle = 'rgba(0,0,0,.35)'; uctx.stroke();
+      uctx.fillStyle = col; uctx.font = `600 ${Math.round(H.r * (txt.length > 1 ? 0.95 : 1.25))}px -apple-system,sans-serif`; uctx.textAlign = 'center'; uctx.textBaseline = 'middle'; uctx.fillText(txt, p[0], p[1] + k * 0.5); };
+    uctx.save(); uctx.setTransform(1, 0, 0, 1, 0, 0); uctx.setLineDash([]);
+    dot(H.del, '#ff4d5e', '✕', '#fff'); dot(H.dup, '#ffffff', '+1', '#000'); dot(H.rot, '#c8f53d', '↻', '#000');
+    const a = Math.atan2(H.m[1], H.m[0]); uctx.translate(H.str[0], H.str[1]); uctx.rotate(a); uctx.fillStyle = '#fff'; uctx.strokeStyle = 'rgba(0,0,0,.35)'; uctx.lineWidth = 1.5 * k;
+    uctx.beginPath(); uctx.roundRect(-H.r * 0.4, -H.r * 1.1, H.r * 0.8, H.r * 2.2, H.r * 0.4); uctx.fill(); uctx.stroke();
+    uctx.restore();
+  }
+  // Касание маркера выбранного объекта → действие или жест
+  function handleAt(cx, cy) {
+    if (!objKinds(E.tab) || !E.sel || !E.P) return null;
+    const f = D.findLayer(cur(), E.sel); if (!f || f.layer.locked || !['text', 'sticker', 'image', 'cut', 'shape'].includes(f.layer.kind)) return null;
+    const H = objHandles(f.layer), [x, y] = toCanvas(cx, cy);
+    for (const n of ['del', 'dup', 'rot', 'str']) if (Math.hypot(x - H[n][0], y - H[n][1]) <= H.r * 1.35) return { n, H, l: f.layer, x, y };
+    return null;
+  }
+  function objDelete(id) { const n = D.clone(E.doc), f = D.findLayer(n, id); if (!f) return; const arr = D.siblings(n, f.parent); arr.splice(arr.indexOf(f.layer), 1); E.sel = null; setDoc(n); renderPanel(); }
+  function objDuplicate(id) { const n = D.clone(E.doc), f = D.findLayer(n, id); if (!f) return; const c = reid(D.clone(f.layer)); if (c.x != null) { c.x += 0.03; c.y += 0.03; } const arr = D.siblings(n, f.parent); arr.splice(arr.indexOf(f.layer) + 1, 0, c); E.sel = c.id; setDoc(n); renderPanel(); }
   // Вырезка на фото: выделение подсвечено, «Шахматка» — показывает результат на прозрачном фоне
   function drawCutUI() {
     const c = E.cut, I = E.P.F.I;
@@ -1545,18 +1571,20 @@
     setDraft((d) => { d.color[key] = Object.assign(defObj(key), d.color[key] || {}, { x: U.clamp(gx, 0, 1), y: U.clamp(gy, 0, 1) }); if (!d.color[key].k) d.color[key].k = 0.5; });
   }
 
+  // пока ползунок движется — превью в половинном масштабе (в 4 раза меньше пикселей), полное — через 0,3 с после остановки
+  const FAST = { fast: true };
   panel.addEventListener('input', (e) => {
     const t = e.target, k = t.dataset.in; if (!k) return;
     const v = +t.value, out = t.parentElement && t.parentElement.querySelector('b');
     if (out) out.textContent = Math.round(v);
     const [kind, key] = k.includes(':') ? [k.slice(0, k.indexOf(':')), k.slice(k.indexOf(':') + 1)] : [k, null];
-    if (kind === 'a') setDraft((d) => setAdjVal(d.color, key, v / 100));
-    else if (kind === 'x') setDraft((d) => { const [o, f] = key.split('.'); d.color[o] = Object.assign(defObj(o), d.color[o] || {}); d.color[o][f] = v / 100; });
-    else if (kind === 'hsl') setDraft((d) => { const nm = HSL_SW[E.hslSel][0]; d.color.hsl = d.color.hsl || {}; const cur3 = (d.color.hsl[nm] || [0, 0, 0]).slice(); cur3[+key] = v / 100; d.color.hsl[nm] = cur3; });
-    else if (kind === 'grade') setDraft((d) => { d.color.grade = d.color.grade || {}; const z = Object.assign({}, d.color.grade[E.gradeZone]); z[key] = key === 'h' ? v / 360 : v / 100; d.color.grade[E.gradeZone] = z; });
-    else if (kind === 'pt') setDraft((d) => { const q = d.color.points[E.ptSel]; if (q) q[key] = v / 100; });
-    else if (kind === 'q') setDraft((d) => quickSet(d, key, v / 100), { fast: key === 'face' });
-    else if (k === 'fk') setDraft((d) => { d.color.filter.k = v / 100; });
+    if (kind === 'a') setDraft((d) => setAdjVal(d.color, key, v / 100), FAST);
+    else if (kind === 'x') setDraft((d) => { const [o, f] = key.split('.'); d.color[o] = Object.assign(defObj(o), d.color[o] || {}); d.color[o][f] = v / 100; }, FAST);
+    else if (kind === 'hsl') setDraft((d) => { const nm = HSL_SW[E.hslSel][0]; d.color.hsl = d.color.hsl || {}; const cur3 = (d.color.hsl[nm] || [0, 0, 0]).slice(); cur3[+key] = v / 100; d.color.hsl[nm] = cur3; }, FAST);
+    else if (kind === 'grade') setDraft((d) => { d.color.grade = d.color.grade || {}; const z = Object.assign({}, d.color.grade[E.gradeZone]); z[key] = key === 'h' ? v / 360 : v / 100; d.color.grade[E.gradeZone] = z; }, FAST);
+    else if (kind === 'pt') setDraft((d) => { const q = d.color.points[E.ptSel]; if (q) q[key] = v / 100; }, FAST);
+    else if (kind === 'q') setDraft((d) => quickSet(d, key, v / 100), FAST);
+    else if (k === 'fk') setDraft((d) => { d.color.filter.k = v / 100; }, FAST);
     else if (k === 'straight') { cropEl.classList.add('fine'); setDraft((d) => { d.geo.straighten = v; }); }
     else if (k === 'persV' || k === 'persH') setDraft((d) => { d.geo[k] = v / 100; });
     else if (kind === 'rt') rtInput(key, v);
@@ -1768,6 +1796,14 @@
         if (E.ovNeg) st.neg = true; l.mask.strokes.push(st); gm = { mode: 'ovstroke', id: e.pointerId, st, layer: l }; compose(); return;
       }
       if (objKinds(E.tab)) {
+        const hd = handleAt(e.clientX, e.clientY);
+        if (hd) {
+          if (hd.n === 'del') { gm = { mode: 'none' }; return objDelete(hd.l.id); }
+          if (hd.n === 'dup') { gm = { mode: 'none' }; return objDuplicate(hd.l.id); }
+          const l = hd.l, c = hd.H.c;
+          if (hd.n === 'rot') { gm = { mode: 'hrot', id: l.id, c, d0: Math.hypot(hd.x - c[0], hd.y - c[1]) || 1, a0: Math.atan2(hd.y - c[1], hd.x - c[0]), s0: l.scale || 1, r0: l.rot || 0, changed: false }; return; }
+          gm = { mode: 'hstr', id: l.id, inv: M.inv(hd.H.m), X: hd.H.X, w: hd.H.w, sx0: l.sx || 1, w0: l.kind === 'cut' ? l.bw : l.w, changed: false }; return;
+        }
         const l = hitTest(e.clientX, e.clientY);
         if ((l && l.id) !== E.sel) { E.sel = l ? l.id : null; renderPanel(); }
         drawUI();
@@ -1847,6 +1883,22 @@
       if (gm.mode === 'stroke') compose(); else drawUI();
       return;
     }
+    if ((gm.mode === 'hrot' || gm.mode === 'hstr') && ptrs.size === 1) {
+      const [cx, cy] = toCanvas(e.clientX, e.clientY);
+      if (!E.draft) E.draft = D.clone(E.doc);
+      const l = D.findLayer(E.draft, gm.id).layer;
+      if (gm.mode === 'hrot') {
+        const sign = E.P.S.info.flip && (l.kind === 'text' || l.kind === 'sticker') ? 1 : E.P.S.info.flip ? -1 : 1;
+        l.scale = U.clamp(gm.s0 * Math.hypot(cx - gm.c[0], cy - gm.c[1]) / gm.d0, 0.05, 20);
+        l.rot = gm.r0 + sign * (Math.atan2(cy - gm.c[1], cx - gm.c[0]) - gm.a0);
+      } else {
+        // растяжение: положение пальца вдоль оси объекта → во сколько раз шире (0,2–5)
+        const lx = Math.abs(M.apply(gm.inv, cx, cy)[0]), f = U.clamp(lx / Math.max(1e-6, gm.X), 0.2, 5);
+        if (l.kind === 'text' || l.kind === 'sticker') l.sx = +(gm.sx0 * f).toFixed(4);
+        else if (l.kind === 'cut') l.bw = gm.w0 * f; else l.w = gm.w0 * f;
+      }
+      gm.changed = true; compose(); return;
+    }
     if (gm.mode === 'obj' && ptrs.size === 1) {
       const [cx, cy] = toCanvas(e.clientX, e.clientY), [sx, sy] = canvasToSrc(cx, cy), [u, v] = srcNorm(sx, sy);
       if (!E.draft) E.draft = D.clone(E.doc);
@@ -1895,7 +1947,7 @@
     }
     if (gm && gm.mode === 'emask' && e.pointerId === gm.id) { gm = null; render(); renderPanel(); return; }
     if (gm && (gm.mode === 'pt' || gm.mode === 'light' || gm.mode === 'none')) { if (E.draft) commit(); gm = null; return; }
-    if (gm && (gm.mode === 'obj' || gm.mode === 'pinchObj')) {
+    if (gm && (gm.mode === 'obj' || gm.mode === 'pinchObj' || gm.mode === 'hrot' || gm.mode === 'hstr')) {
       // жест объекта заканчивается при отпускании любого пальца — сохраняем результат в историю
       if (gm.changed) { commit(); syncSizeSlider(); } else cancelDraft();
       gm = null;
@@ -2350,6 +2402,6 @@
   })();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !/[?&]nosw\b/.test(location.search)) navigator.serviceWorker.register('sw.js').catch(() => {});
 
-  window.PXApp = { openBatch, batchOpenItem, batchExportAll, batchSync, openProjects, duplicateProject, refreshProjects, renderGallery, galleryThumb, openWithTemplate, openCollage, showScreen, newText, toText, palette, pickAt, renderPanel, saveFlow, cutState, cutQuick, cutAuto, addShape, toolOk, toolNo, applyDraft: () => { commit(); renderPanel(); }, cancelDraftUI: () => { cancelDraft(); renderPanel(); }, applyRecipe, recipeFromDoc, importCube, saveTemplate, copyEdits, pasteEdits, applyTemplate, toggleFav, E, pipe, openBlob, openProject, exportNow, setTab, commit, setDoc, renderNow, undo, redo, saveProject, closeEditor, cur };
+  window.PXApp = { objHandles, openBatch, batchOpenItem, batchExportAll, batchSync, openProjects, duplicateProject, refreshProjects, renderGallery, galleryThumb, openWithTemplate, openCollage, showScreen, newText, toText, palette, pickAt, renderPanel, saveFlow, cutState, cutQuick, cutAuto, addShape, toolOk, toolNo, applyDraft: () => { commit(); renderPanel(); }, cancelDraftUI: () => { cancelDraft(); renderPanel(); }, applyRecipe, recipeFromDoc, importCube, saveTemplate, copyEdits, pasteEdits, applyTemplate, toggleFav, E, pipe, openBlob, openProject, exportNow, setTab, commit, setDoc, renderNow, undo, redo, saveProject, closeEditor, cur };
   if (/[?&]test\b/.test(location.search)) { const s = document.createElement('script'); s.src = 'tests.js?' + Date.now(); document.body.appendChild(s); }
 })();
