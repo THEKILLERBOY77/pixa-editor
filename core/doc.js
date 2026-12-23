@@ -10,10 +10,20 @@
   let seq = 0;
   const uid = (p = 'id') => `${p}${Date.now().toString(36)}${(seq++).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
+  const VER = 2;
   function newDoc() {
-    return { v: 1, geo: root.PXGeom.defGeo(), color: { adj: {}, filter: { id: 'none', k: 1 } }, ops: [], frame: { type: 'none', pct: 0.04, color: '#ffffff' }, layers: [] };
+    return { v: VER, geo: root.PXGeom.defGeo(), color: { adj: {}, filter: { id: 'none', k: 1 } }, ops: [], frame: { type: 'none', pct: 0.04, color: '#ffffff' }, layers: [] };
   }
   const clone = (d) => JSON.parse(JSON.stringify(d));
+
+  // Документ (или рецепт шаблона) версии 1 → 2, чтобы сохранённое раньше выглядело так же:
+  // нетронутые «Размер» и «Мягкость» виньетки тогда считались нулями, а не 50, и 41 фильтр имел другой рецепт (id~1).
+  function upgrade(d) {
+    const c = d && d.color; if (!c || d.v >= VER) return d;
+    d.v = VER; const F = root.PXFilters, a = c.adj || (c.adj = {}), old = (f) => { if (f && F.get(f.id + '~1')) f.id += '~1'; };
+    if (a.vignette || (c.filter && (F.get(c.filter.id) || { extras: {} }).extras.vignette)) { if (a.vigSize == null) a.vigSize = 0; if (a.vigSoft == null) a.vigSoft = 0; }
+    old(c.filter); return d;
+  }
 
   // Есть ли в результате прозрачность (тогда по умолчанию PNG)
   const hasAlpha = (d) => d.frame.type === 'round' || d.ops.some((o) => o.type === 'bg' && o.mode === 'transparent');
@@ -43,7 +53,8 @@
     redo() { if (this.canRedo) this.i++; return JSON.parse(this.stack[this.i]); }
     current() { return JSON.parse(this.stack[this.i]); }
     toJSON() { return { stack: this.stack, i: this.i }; }
-    static from(o) { const h = new History({}); h.stack = o.stack; h.i = o.i; return h; }
+    // Своя копия стека: правки после открытия не меняют загруженную запись проекта (её возвращает «Не сохранять»)
+    static from(o) { const h = new History({}); h.stack = o.stack.map((s) => (s.startsWith(`{"v":${VER},`) ? s : JSON.stringify(upgrade(JSON.parse(s))))); h.i = Math.max(0, Math.min(o.i, h.stack.length - 1)); return h; }
   }
-  root.PXDoc = { uid, newDoc, clone, hasAlpha, walk, findLayer, siblings, layerName, newLayer, History };
+  root.PXDoc = { uid, newDoc, clone, upgrade, hasAlpha, walk, findLayer, siblings, layerName, newLayer, History };
 })(typeof self !== 'undefined' ? self : globalThis);

@@ -1,18 +1,23 @@
 // Движок эффектов Pixa. Эффект — JSON-рецепт из базовых операций (BASE), а не отдельная функция.
 //
-// Рецепт: { id, name, cat, params:[{id:'a'|'b'|'c', n, min, max, def, int?}], mix?, needs?,
+// Рецепт: { id, name, cat, params:[{id:'a'|'b'|'c', n, min, max, def, int?, bool?, needs?}], mix?, needs?, hint?,
 //           low:[шаги]   — считаются один раз на общей уменьшенной копии всего кадра (≤1024 px):
 //                          широкие размытия, лучи, свечение — результат мягкий, поэтому апскейл незаметен;
 //           pull:[{as, map, ...}] — пиксели берутся из другого места кадра (зеркало, сфера, калейдоскоп);
 //           steps:[шаги] — считаются на участке (тайле) в полном разрешении }.
+// Параметр bool — переключатель (0/1), needs:'person' у параметра — маска человека нужна, когда он включён.
 // Шаг: { op:'blur', r:'=2+s*10', ... }. Строка с «=» — выражение от s (сила 0..1) и a, b, c (параметры 0..1).
 // Всё, что зависит от места (шум, частицы, сетки, полосы), привязано к координатам кадра, а не тайла,
 // поэтому экспорт 48 Мп полосами даёт ту же картинку, что и целиком. Радиусы — доли длинной стороны (o.unit).
+// Цвета клеток (пиксели, кристаллы, ASCII) берутся с общей уменьшенной копии — от разрешения не зависят.
 //
-// Операция эффекта в документе: { type:'effect', fx, s, p:{a,b,c}, col:[c1,c2], text, mask:{mode:'only'|'erase', strokes} }.
+// Операция эффекта в документе: { type:'effect', fx, s, opacity?, p:{a,b,c}, col:[c1,c2], text, lut, mask:{mode:'only'|'erase', strokes} }.
+// Сила s: у смешиваемых (mix) — доля эффекта; у остальных на 0..0,2 эффект плавно проявляется, дальше растут его размеры;
+// s = 0 — фото без изменений. opacity — непрозрачность шага (0..1). Фильтр в стеке — такой же шаг: fx:'filter', lut:id.
 (function () {
   const U = PX.U;
   const LOW = 1024;
+  const FADE = 0.2; // «Сила» до 20: эффект проявляется из нуля
 
   /* ===================== буферы и выборка ===================== */
   const Buf = {
@@ -91,6 +96,76 @@
   const inView = (o, B, cx, cy, r) => cx + r >= o.ox && cx - r <= o.ox + B.w && cy + r >= o.oy && cy - r <= o.oy + B.h;
   function rgba(h, a) { const [r, g, b] = hex(h); return `rgba(${r},${g},${b},${a})`; }
 
+  /* ===================== клетки: пиксели, полосы, мозаика, кристаллы, ASCII ===================== */
+  // Сетка в долях длинной стороны кадра: 'sq' — прямоугольники sx × sy, 'vor' — кристаллы (в каждой клетке сетки — зерно,
+  // точка принадлежит ближайшему зерну). Цвет клетки — среднее по всей клетке на общей уменьшенной копии кадра (env.lowBuf),
+  // поэтому превью и экспорт 48 Мп дают одни и те же цвета, а запас по краю тайла почти не нужен.
+  const cellGrid = (P) => { const s = Math.max(1e-4, P.size); return { kind: P.kind || 'sq', sx: s, sy: s * (P.ar || 1), seed: P.seed || 5 }; };
+  // зёрна клеток сетки в прямоугольнике [u0,u1]×[v0,v1] (+2 клетки по краям)
+  function seedTable(g, u0, v0, u1, v1) {
+    const gx0 = Math.floor(u0 / g.sx) - 2, gy0 = Math.floor(v0 / g.sy) - 2, nx = Math.floor(u1 / g.sx) + 3 - gx0, ny = Math.floor(v1 / g.sy) + 3 - gy0;
+    const X = new Float64Array(nx * ny), Y = new Float64Array(nx * ny);
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const gx = gx0 + i, gy = gy0 + j; X[j * nx + i] = (gx + 0.15 + 0.7 * hash(gx, gy, g.seed)) * g.sx; Y[j * nx + i] = (gy + 0.15 + 0.7 * hash(gx, gy, g.seed + 4)) * g.sy; }
+    return { gx0, gy0, nx, ny, X, Y };
+  }
+  // ближайшее зерно к точке (u, v): out = [клетка x, клетка y, разница расстояний до двух ближайших зёрен]
+  function nearest(T, g, u, v, out) {
+    const cx = Math.floor(u / g.sx) - T.gx0, cy = Math.floor(v / g.sy) - T.gy0; let best = 1e18, sec = 1e18, bi = 0, bj = 0;
+    for (let j = cy - 1; j <= cy + 1; j++) for (let i = cx - 1; i <= cx + 1; i++) {
+      const k = j * T.nx + i, dx = T.X[k] - u, dy = T.Y[k] - v, dd = dx * dx + dy * dy;
+      if (dd < best) { sec = best; best = dd; bi = i; bj = j; } else if (dd < sec) sec = dd;
+    }
+    out[0] = bi + T.gx0; out[1] = bj + T.gy0; out[2] = Math.sqrt(sec) - Math.sqrt(best);
+  }
+  // Средние цвета клеток по общей копии кадра; клетки без своих точек копии — цвет копии в зерне/центре
+  function cellColors(g, env) {
+    const lb = env.lowBuf(), key = env.lumKey + '|cells|' + [g.kind, g.sx, g.sy, g.seed].join(',');
+    const hit = env.cache && env.cache.get(key); if (hit) return hit;
+    const lu = Math.max(lb.w, lb.h), U1 = lb.w / lu, V1 = lb.h / lu, gx0 = -1, gy0 = -1, nx = Math.floor(U1 / g.sx) + 3, ny = Math.floor(V1 / g.sy) + 3;
+    const sum = new Float64Array(nx * ny * 4), T = g.kind === 'vor' ? seedTable(g, 0, 0, U1, V1) : null, q = [0, 0, 0, 0];
+    for (let y = 0; y < lb.h; y++) for (let x = 0; x < lb.w; x++) {
+      const u = (x + 0.5) / lu, v = (y + 0.5) / lu; let cx, cy;
+      if (T) { nearest(T, g, u, v, q); cx = q[0]; cy = q[1]; } else { cx = Math.floor(u / g.sx); cy = Math.floor(v / g.sy); }
+      const k = ((cy - gy0) * nx + (cx - gx0)) * 4, i = (y * lb.w + x) * 4;
+      sum[k] += lb.d[i]; sum[k + 1] += lb.d[i + 1]; sum[k + 2] += lb.d[i + 2]; sum[k + 3]++;
+    }
+    for (let cy = gy0; cy < gy0 + ny; cy++) for (let cx = gx0; cx < gx0 + nx; cx++) {
+      const k = ((cy - gy0) * nx + (cx - gx0)) * 4, n = sum[k + 3];
+      if (n) { sum[k] /= n; sum[k + 1] /= n; sum[k + 2] /= n; continue; }
+      const u = T ? (cx + 0.15 + 0.7 * hash(cx, cy, g.seed)) * g.sx : (cx + 0.5) * g.sx, v = T ? (cy + 0.15 + 0.7 * hash(cx, cy, g.seed + 4)) * g.sy : (cy + 0.5) * g.sy;
+      bil(lb, u * lu - 0.5, v * lu - 0.5, q, 0); sum[k] = q[0]; sum[k + 1] = q[1]; sum[k + 2] = q[2];
+    }
+    const t = { gx0, gy0, nx, ny, c: sum };
+    if (env.cache) { env.cache.set(key, t); while (env.cache.size > 8) env.cache.delete(env.cache.keys().next().value); }
+    return t;
+  }
+  const cellAt = (C, cx, cy) => ((Math.min(C.ny - 1, Math.max(0, cy - C.gy0)) * C.nx) + Math.min(C.nx - 1, Math.max(0, cx - C.gx0))) * 4;
+
+  /* ===================== пыль и царапины — по точкам кадра (без canvas) ===================== */
+  // Каждая точка участка считается от своих координат кадра, поэтому тайлы и целый кадр совпадают байт в байт.
+  const dcache = new Map();
+  function dustList(P) {
+    const key = [Math.round(P.n), P.size, Math.round(P.scratches || 0), P.seed].join(',');
+    let out = dcache.get(key); if (out) return out;
+    const rnd = U.rng((P.seed || 1) * 7919 + 13); out = [];
+    for (let i = 0, n = Math.round(P.n); i < n; i++) { const u = rnd(), v = rnd(); rnd(); out.push({ u, v, r: P.size * (0.5 + rnd() * 1.5), a: 0.5 + rnd() * 0.5, rot: rnd() * 6.3, c: hex(rnd() < 0.6 ? '#1a1612' : '#f4efe6') }); }
+    for (let i = 0, n = Math.round(P.scratches || 0); i < n; i++) out.push({ line: 1, u: rnd(), len: 0.5 + rnd() * 0.9, a: 0.25 + rnd() * 0.35, rot: (rnd() - 0.5) * 0.03, c: hex(rnd() < 0.5 ? '#f3eee4' : '#18140f'), wd: 0.0004 + rnd() * 0.0008, bend: (rnd() - 0.5) * 0.02, seed: 50 + i });
+    dcache.set(key, out); while (dcache.size > 12) dcache.delete(dcache.keys().next().value);
+    return out;
+  }
+
+  /* ===================== шрифт надписей эффектов (дата в углу) ===================== */
+  // Шрифт из vendor/fonts/fonts.json (идёт с приложением). Пока он грузится, рисуется запасной, а по готовности — onFont (перерисовка).
+  const LABEL_FONT = 'ibm-plex-mono';
+  let labelWait = null;
+  function labelFamily() {
+    const T = window.PXText; if (!T) return 'monospace';
+    if (T.get(LABEL_FONT).id === LABEL_FONT && T.isLoaded(LABEL_FONT)) return T.family(LABEL_FONT);
+    // список шрифтов или сам шрифт ещё не загружен: пока — запасной моноширинный, потом перерисовка
+    if (!labelWait) labelWait = T.init().then(() => T.load(LABEL_FONT)).then((ok) => { labelWait = null; if (ok && PX.effects.onFont) PX.effects.onFont(); });
+    return "'Courier New', monospace";
+  }
+
   /* ===================== палитры ===================== */
   const DUO = [['#1b1464', '#f9d423'], ['#0f2027', '#ff6a88'], ['#42275a', '#ffd8a8'], ['#003d33', '#caff6b'], ['#14213d', '#fca311'], ['#2b0a3d', '#00f5d4'],
     ['#3a0ca3', '#f72585'], ['#00296b', '#fdc500'], ['#1a1a1a', '#e63946'], ['#264653', '#e9c46a'], ['#22223b', '#c9ada7'], ['#0b3d20', '#f1faee']];
@@ -115,7 +190,7 @@
     // результат = from ⊕ текущий (режим mode, сила k)
     blend: { f: (B, P, env) => blendInto(Buf.copy(env.get(P.from)), B, P.mode, P.k == null ? 1 : P.k) },
     // результат = текущий ⊕ from
-    over: { f: (B, P, env) => blendInto(B, env.get(P.from), P.mode, P.k == null ? 1 : P.k) },
+    over: { f: (B, P, env) => (P.k != null && P.k <= 0 ? B : blendInto(B, env.get(P.from), P.mode, P.k == null ? 1 : P.k)) },
     mat: { f: (B, P) => { const m = P.m; return pointwise(B, (p) => { const [r, g, b] = p; p[0] = m[0] * r + m[1] * g + m[2] * b + m[3] * 255; p[1] = m[4] * r + m[5] * g + m[6] * b + m[7] * 255; p[2] = m[8] * r + m[9] * g + m[10] * b + m[11] * 255; }); } },
     sat: { f: (B, P) => pointwise(B, (p) => { const l = 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]; for (let k = 0; k < 3; k++) p[k] = l + (p[k] - l) * P.k; }) },
     bc: { f: (B, P) => { const b = (P.b || 0) * 255, c = P.c == null ? 1 : P.c; return pointwise(B, (p) => { for (let k = 0; k < 3; k++) p[k] = (p[k] - 128) * c + 128 + b; }); } },
@@ -126,7 +201,30 @@
       const lut = ['r', 'g', 'b'].map((ch) => { const [lo, g, hi] = P[ch] || [0, 1, 1], t = new Uint8ClampedArray(256); for (let i = 0; i < 256; i++) t[i] = 255 * (lo + (hi - lo) * Math.pow(i / 255, g)); return t; });
       return pointwise(B, (p) => { p[0] = lut[0][p[0] | 0]; p[1] = lut[1][p[1] | 0]; p[2] = lut[2][p[2] | 0]; });
     } },
-    tint: { f: (B, P) => { const c = hex(P.color); return pointwise(B, (p) => { for (let k = 0; k < 3; k++) p[k] = MODES[P.mode || 'soft'](p[k], c[k]) * P.k + p[k] * (1 - P.k); }); } },
+    // Фильтр из «Фильтров» (3D LUT 33³, атлас как в шейдере) — трилинейно во float; id — фильтр (по умолчанию op.lut).
+    // Добавки фильтра (выцветание, виньетка, зерно) — как в шейдере. Сила шага — смешение рецепта (mix).
+    lut: { f: (B, P, env) => {
+      const F = window.PXFilters, id = P.id || env.op.lut, T = F && id ? F.lut(id) : null; if (!T) return B;
+      const N = F.N, N1 = N - 1, NN = N * N, dr = 4, db = N * 4, dg = NN * 4, d = B.d, o = env.o, f = F.get(id), ex = (f && f.extras) || {};
+      const fd = ex.fade || 0, vg = ex.vignette || 0, gr = ex.grain || 0, gk = 4000 / o.unit;
+      for (let i = 0; i < d.length; i += 4) {
+        const r = (d[i] / 255) * N1, g = (d[i + 1] / 255) * N1, b = (d[i + 2] / 255) * N1, r0 = Math.min(N1 - 1, r | 0), g0 = Math.min(N1 - 1, g | 0), b0 = Math.min(N1 - 1, b | 0);
+        const fr = r - r0, fg = g - g0, fb = b - b0, j = (g0 * NN + b0 * N + r0) * 4, out = [0, 0, 0];
+        for (let c = 0; c < 3; c++) {
+          const k = j + c, c00 = T[k] + (T[k + dr] - T[k]) * fr, c10 = T[k + dg] + (T[k + dg + dr] - T[k + dg]) * fr;
+          const c01 = T[k + db] + (T[k + db + dr] - T[k + db]) * fr, c11 = T[k + dg + db] + (T[k + dg + db + dr] - T[k + dg + db]) * fr;
+          out[c] = (c00 + (c10 - c00) * fg) * (1 - fb) + (c01 + (c11 - c01) * fg) * fb;
+        }
+        if (fd) for (let c = 0; c < 3; c++) out[c] = out[c] * (1 - fd * 0.25) + fd * 25.5;
+        if (vg || gr) {
+          const q = i >> 2, X = o.ox + (q % B.w) + 0.5, Y = o.oy + ((q / B.w) | 0) + 0.5;
+          if (vg) { const vv = sm(0.15, 0.3, Math.hypot(X / o.fw - 0.5, Y / o.fh - 0.5) * 1.45), m = 1 - vg * 0.85 * vv; out[0] *= m; out[1] *= m; out[2] *= m; }
+          if (gr) { const n = (vnoise(X * gk, Y * gk, 3) - 0.5) * 0.75 + (hash(X * gk, Y * gk, 7) - 0.5) * 0.25, l = (0.299 * out[0] + 0.587 * out[1] + 0.114 * out[2]) / 255, a = n * gr * 0.34 * 255 * (1 - 0.55 * sm(0.55, 1, l)); out[0] += a; out[1] += a; out[2] += a; }
+        }
+        d[i] = out[0]; d[i + 1] = out[1]; d[i + 2] = out[2];
+      }
+      return B;
+    } },
     colorize: { f: (B, P) => { // серое → неоновый цвет по оттенку hue (0..1)
       const h = P.hue * 6, c = [0, 0, 0]; for (let k = 0; k < 3; k++) { const x = Math.abs(((h + [0, 4, 2][k]) % 6) - 3) - 1; c[k] = 255 * Math.min(1, Math.max(0, x)); }
       return pointwise(B, (p) => { const l = (0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) / 255; for (let k = 0; k < 3; k++) p[k] = Math.min(255, c[k] * l * 1.2 + 255 * Math.max(0, l - 0.8)); });
@@ -172,10 +270,27 @@
         for (let i = 3; i < acc.d.length; i += 4) acc.d[i] = 255; return acc;
       },
     },
-    // размазывание по полю направлений (шум, привязанный к кадру)
+    // размазывание по полю направлений (шум, привязанный к кадру): ang — основное направление (°), rnd — случайность 0..1
     flow: {
       m: (P, o) => Math.ceil(P.len * o.unit * 0.6) + 3,
-      f: (B, P, env) => { const o = env.o, L = P.len * o.unit, sc = 2.5 / o.unit; return lineAvg(B, o, (X, Y, v) => { const a = fbm(X * sc, Y * sc, P.seed || 3, 3) * Math.PI * 4; v[0] = Math.cos(a) * L; v[1] = Math.sin(a) * L; }); },
+      f: (B, P, env) => {
+        const o = env.o, L = P.len * o.unit, sc = 2.5 / o.unit, a0 = ((P.ang || 0) * Math.PI) / 180, rn = P.rnd == null ? 1 : P.rnd;
+        return lineAvg(B, o, (X, Y, v) => { const a = a0 + (fbm(X * sc, Y * sc, P.seed || 3, 3) - 0.5) * Math.PI * 4 * rn; v[0] = Math.cos(a) * L; v[1] = Math.sin(a) * L; });
+      },
+    },
+    // дрожание: среднее четырёх копий, сдвинутых на r («единицы 1024») в разные стороны
+    jitter: {
+      m: (P, o) => Math.ceil(R(o, P.r)) + 2,
+      f: (B, P, env) => {
+        const r = R(env.o, P.r); if (r < 0.5) return B;
+        const w = B.w, h = B.h, d = B.d, out = Buf.make(w, h), off = [[1, 0.35], [-0.8, 0.6], [-0.3, -1], [0.55, -0.45]].map(([x, y]) => [Math.round(x * r), Math.round(y * r)]);
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          let s0 = 0, s1 = 0, s2 = 0;
+          for (const [dx, dy] of off) { const xx = Math.min(w - 1, Math.max(0, x + dx)), yy = Math.min(h - 1, Math.max(0, y + dy)), j = (yy * w + xx) * 4; s0 += d[j]; s1 += d[j + 1]; s2 += d[j + 2]; }
+          const i = (y * w + x) * 4; out.d[i] = s0 / 4; out.d[i + 1] = s1 / 4; out.d[i + 2] = s2 / 4; out.d[i + 3] = 255;
+        }
+        return out;
+      },
     },
     edges: {
       m: (P, o) => Math.ceil(Math.max(1, R(o, P.r || 1))) + 2,
@@ -243,51 +358,42 @@
         return B;
       },
     },
+    // мультик: lv — число уровней цвета, th — порог контура (меньше — больше контуров), ed — яркость контура (0 — чёрный)
     cartoon: {
       m: (P, o) => Math.ceil(R(o, 2)) * 3 + Math.ceil(o.unit / 1024) + 3,
       f: (B, P, env) => {
-        const o = env.o, w = B.w, h = B.h, s = P.s, sm2 = U.blur(B.d, w, h, R(o, 2), 4, 3, 2), d = B.d;
-        const L = Math.round(8 - s * 5), g = new Float32Array(w * h); for (let i = 0; i < w * h; i++) g[i] = lum(sm2, i * 4);
-        const thr = (40 - s * 20) * Math.min(1.5, Math.max(0.5, 1024 / o.unit) ** 0.3), st = Math.max(1, Math.round(o.unit / 1024));
+        const o = env.o, w = B.w, h = B.h, sm2 = U.blur(B.d, w, h, R(o, 2), 4, 3, 2), d = B.d;
+        const L = Math.max(2, Math.round(P.lv)), g = new Float32Array(w * h); for (let i = 0; i < w * h; i++) g[i] = lum(sm2, i * 4);
+        const thr = P.th * Math.min(1.5, Math.max(0.5, 1024 / o.unit) ** 0.3), st = Math.max(1, Math.round(o.unit / 1024)), ed = Math.max(0, Math.min(1, P.ed));
         for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
           const i = y * w + x, xl = Math.max(0, x - st), xr = Math.min(w - 1, x + st), yu = Math.max(0, y - st), yd = Math.min(h - 1, y + st);
-          const e = Math.abs(g[y * w + xr] - g[y * w + xl]) + Math.abs(g[yd * w + x] - g[yu * w + x]) > thr ? 0.25 : 1;
+          const e = Math.abs(g[y * w + xr] - g[y * w + xl]) + Math.abs(g[yd * w + x] - g[yu * w + x]) > thr ? ed : 1;
           for (let k = 0; k < 3; k++) d[i * 4 + k] = (Math.round((sm2[i * 4 + k] / 255) * L) / L) * 255 * e;
         }
         return B;
       },
     },
     /* --- сетки, привязанные к кадру --- */
-    pixelate: {
-      // ar — вытянутость клетки по вертикали (полосы-мозаика)
-      m: (P, o) => Math.ceil(Math.max(2, P.size * o.unit) * Math.max(1, P.ar || 1)) + 2,
+    // Клетки одного цвета (см. cellColors): kind 'sq' — пиксели и полосы (ar — вытянутость по вертикали), 'vor' — кристаллы.
+    // grid — тёмные линии сетки; gap/bev — швы и объём плитки (мозаика); edge — затемнение граней кристаллов.
+    cells: {
+      m: () => 2,
       f: (B, P, env) => {
-        const o = env.o, b = Math.max(2, P.size * o.unit), by = b * (P.ar || 1), out = Buf.make(B.w, B.h), w = B.w, h = B.h;
-        const kx0 = Math.floor(o.ox / b), kx1 = Math.floor((o.ox + w - 1) / b), ky0 = Math.floor(o.oy / by), ky1 = Math.floor((o.oy + h - 1) / by);
-        for (let ky = ky0; ky <= ky1; ky++) for (let kx = kx0; kx <= kx1; kx++) {
-          const X0 = Math.round(kx * b), X1 = Math.min(Math.round((kx + 1) * b), o.fw), Y0 = Math.round(ky * by), Y1 = Math.min(Math.round((ky + 1) * by), o.fh);
-          const x0 = Math.max(0, X0 - o.ox), x1 = Math.min(w, X1 - o.ox), y0 = Math.max(0, Y0 - o.oy), y1 = Math.min(h, Y1 - o.oy);
-          if (x1 <= x0 || y1 <= y0) continue;
-          // среднее по всей клетке (запас по краю гарантирует, что клетка целиком в буфере)
-          const sx0 = Math.max(0, X0 - o.ox), sx1 = Math.min(w, X1 - o.ox), sy0 = Math.max(0, Y0 - o.oy), sy1 = Math.min(h, Y1 - o.oy);
-          let r = 0, g = 0, bl = 0, n = 0; const st = Math.max(1, Math.floor(Math.min(sx1 - sx0, sy1 - sy0) / 6));
-          for (let yy = sy0; yy < sy1; yy += st) for (let xx = sx0; xx < sx1; xx += st) { const i = (yy * w + xx) * 4; r += B.d[i]; g += B.d[i + 1]; bl += B.d[i + 2]; n++; }
-          r /= n; g /= n; bl /= n;
-          for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) { const i = (yy * w + xx) * 4; out.d[i] = r; out.d[i + 1] = g; out.d[i + 2] = bl; out.d[i + 3] = 255; }
+        const o = env.o, g = cellGrid(P), C = cellColors(g, env), w = B.w, h = B.h, out = Buf.make(w, h), px = 1 / o.unit, q = [0, 0, 0];
+        const T = g.kind === 'vor' ? seedTable(g, o.ox * px, o.oy * px, (o.ox + w) * px, (o.oy + h) * px) : null;
+        const gap = P.gap, bev = P.bev == null ? 1 : P.bev, grid = P.grid || 0, edge = P.edge || 0, cw = g.sx * o.unit, ch = g.sy * o.unit, lw = Math.max(1, cw * 0.06);
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          const u = (o.ox + x + 0.5) * px, v = (o.oy + y + 0.5) * px, i = (y * w + x) * 4; let cx, cy, k = 1, add = 0;
+          if (T) { nearest(T, g, u, v, q); cx = q[0]; cy = q[1]; if (edge) k = 1 - edge * (1 - sm(0, g.sx * 0.08, q[2])); }
+          else {
+            const fu = u / g.sx, fv = v / g.sy; cx = Math.floor(fu); cy = Math.floor(fv); const fx = fu - cx, fy = fv - cy;
+            if (gap != null) { const e = Math.min(fx, 1 - fx, fy, 1 - fy), kk = sm(gap * 0.25, gap * 0.25 + 0.04, e); k = (1 + bev * (0.12 * (0.5 - fy) + 0.06 * (0.5 - fx))) * kk; add = 46 * (1 - kk); }
+            if (grid) k *= 1 - grid * 0.75 * (1 - sm(0, lw, Math.min(Math.min(fx, 1 - fx) * cw, Math.min(fy, 1 - fy) * ch)));
+          }
+          const j = cellAt(C, cx, cy);
+          out.d[i] = C.c[j] * k + add; out.d[i + 1] = C.c[j + 1] * k + add; out.d[i + 2] = C.c[j + 2] * k + add; out.d[i + 3] = 255;
         }
         return out;
-      },
-    },
-    mosaic: {
-      m: (P, o) => Math.ceil(P.size * o.unit) + 2,
-      f: (B, P, env) => {
-        const o = env.o, cs = Math.max(3, P.size * o.unit), gap = P.gap, r = BASE.pixelate.f(Buf.copy(B), { size: P.size }, env), w = B.w;
-        for (let y = 0; y < B.h; y++) for (let x = 0; x < w; x++) {
-          const fx = ((o.ox + x) / cs) % 1, fy = ((o.oy + y) / cs) % 1, e = Math.min(fx, 1 - fx, fy, 1 - fy), i = (y * w + x) * 4;
-          const k = sm(gap * 0.25, gap * 0.25 + 0.04, e), bev = 1 + 0.12 * (0.5 - fy) + 0.06 * (0.5 - fx);
-          for (let c = 0; c < 3; c++) r.d[i + c] = r.d[i + c] * bev * k + 46 * (1 - k);
-        }
-        return r;
       },
     },
     halftone: {
@@ -305,45 +411,21 @@
         return out;
       },
     },
-    crystal: {
-      m: (P, o) => Math.ceil(P.size * o.unit * 2) + 2,
-      f: (B, P, env) => {
-        const o = env.o, cs = Math.max(3, P.size * o.unit), out = Buf.make(B.w, B.h), q = [0, 0, 0, 0];
-        for (let y = 0; y < B.h; y++) for (let x = 0; x < B.w; x++) {
-          const X = o.ox + x, Y = o.oy + y, gx = Math.floor(X / cs), gy = Math.floor(Y / cs);
-          let best = 1e18, sec = 1e18, bx = 0, by = 0;
-          for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
-            const cx = (gx + i + 0.15 + 0.7 * hash(gx + i, gy + j, 5)) * cs, cy = (gy + j + 0.15 + 0.7 * hash(gx + i, gy + j, 9)) * cs, dd = (cx - X) ** 2 + (cy - Y) ** 2;
-            if (dd < best) { sec = best; best = dd; bx = cx; by = cy; } else if (dd < sec) sec = dd;
-          }
-          bil(B, bx - o.ox, by - o.oy, q, 0); const e = sm(0, cs * 0.08, Math.sqrt(sec) - Math.sqrt(best)), i = (y * B.w + x) * 4;
-          for (let c = 0; c < 3; c++) out.d[i + c] = q[c] * (0.75 + 0.25 * e); out.d[i + 3] = 255;
-        }
-        return out;
-      },
-    },
-    ascii: {
-      m: (P, o) => Math.ceil(P.size * o.unit) + 2,
-      f: (B, P, env) => {
-        const o = env.o, cs = Math.max(4, P.size * o.unit), ramp = ' .:-=+*#%@', q = [0, 0, 0, 0];
-        // +1 клетка с каждой стороны: глиф чуть шире клетки и может заходить на соседний участок
-        const cells = [], kx0 = Math.floor(o.ox / cs) - 1, kx1 = Math.floor((o.ox + B.w) / cs) + 1, ky0 = Math.floor(o.oy / cs) - 1, ky1 = Math.floor((o.oy + B.h) / cs) + 1;
+    // ASCII: символ по яркости клетки (цвет клетки — среднее по общей копии кадра, как у «Пикселей»)
+    ascii: { f: (B, P, env) => {
+      const o = env.o, g = cellGrid(P), C = cellColors(g, env), cs = g.sx * o.unit, ramp = ' .:-=+*#%@';
+      // +1 клетка с каждой стороны: глиф чуть шире клетки и может заходить на соседний участок
+      const kx0 = Math.floor(o.ox / cs) - 1, kx1 = Math.floor((o.ox + B.w) / cs) + 1, ky0 = Math.floor(o.oy / cs) - 1, ky1 = Math.floor((o.oy + B.h) / cs) + 1;
+      const bg = Buf.make(B.w, B.h); for (let i = 3; i < bg.d.length; i += 4) bg.d[i] = 255;
+      return draw(bg, o, (x) => {
+        x.font = `bold ${cs * 1.15}px Menlo, 'Courier New', monospace`; x.textAlign = 'center'; x.textBaseline = 'middle';
         for (let ky = ky0; ky <= ky1; ky++) for (let kx = kx0; kx <= kx1; kx++) {
-          let r = 0, g = 0, b = 0;
-          for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) { bil(B, (kx + (i + 0.5) / 3) * cs - o.ox, (ky + (j + 0.5) / 3) * cs - o.oy, q, 0); r += q[0]; g += q[1]; b += q[2]; }
-          cells.push([kx, ky, r / 9, g / 9, b / 9]);
+          const j = cellAt(C, kx, ky), r = C.c[j], gg = C.c[j + 1], b = C.c[j + 2], l = (0.299 * r + 0.587 * gg + 0.114 * b) / 255, ch = ramp[Math.min(ramp.length - 1, Math.floor(l * ramp.length))]; if (ch === ' ') continue;
+          x.fillStyle = P.color > 0.5 ? `rgb(${r | 0},${gg | 0},${b | 0})` : `rgb(${(80 + 175 * l) | 0},${(255 * l) | 0},${(80 + 120 * l) | 0})`;
+          x.fillText(ch, (kx + 0.5) * cs, (ky + 0.55) * cs);
         }
-        const bg = Buf.make(B.w, B.h); for (let i = 3; i < bg.d.length; i += 4) bg.d[i] = 255;
-        return draw(bg, o, (x) => {
-          x.font = `bold ${cs * 1.15}px Menlo, 'Courier New', monospace`; x.textAlign = 'center'; x.textBaseline = 'middle';
-          for (const [kx, ky, r, g, b] of cells) {
-            const l = (0.299 * r + 0.587 * g + 0.114 * b) / 255, ch = ramp[Math.min(ramp.length - 1, Math.floor(l * ramp.length))]; if (ch === ' ') continue;
-            x.fillStyle = P.color > 0.5 ? `rgb(${r | 0},${g | 0},${b | 0})` : `rgb(${(80 + 175 * l) | 0},${(255 * l) | 0},${(80 + 120 * l) | 0})`;
-            x.fillText(ch, (kx + 0.5) * cs, (ky + 0.55) * cs);
-          }
-        });
-      },
-    },
+      });
+    } },
     engrave: {
       m: () => 1,
       f: (B, P, env) => {
@@ -356,16 +438,17 @@
       },
     },
     paper: { f: (B, P, env) => { const o = env.o, sc = 180 / o.unit; return pointwise(B, (p, i) => { const q = i >> 2, n = fbm((o.ox + (q % B.w)) * sc, (o.oy + ((q / B.w) | 0)) * sc, 41, 3); const k = 1 - P.k * 0.22 * n; p[0] *= k; p[1] *= k * 0.995; p[2] *= k * 0.98; }); } },
+    // поп-арт: у каждой четверти кадра своя пара цветов (pal — сдвиг пар), lv — число ступеней яркости
     popcolor: { f: (B, P, env) => {
-      const o = env.o, k = P.k == null ? 1 : P.k;
+      const o = env.o, k = P.k == null ? 1 : P.k, sh = Math.round(P.pal || 0), n = Math.max(1, Math.round(P.lv == null ? 3 : P.lv)), pal = POP.map((_, i) => POP[(i + sh) % POP.length].map(hex));
       return pointwise(B, (p, i) => {
-        const q = i >> 2, X = o.ox + (q % B.w), Y = o.oy + ((q / B.w) | 0), qi = (X >= o.fw / 2 ? 1 : 0) + (Y >= o.fh / 2 ? 2 : 0), [a, b] = POP[qi].map(hex);
-        const t = Math.round(((0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) / 255) * 3) / 3; for (let c = 0; c < 3; c++) p[c] = p[c] * (1 - k) + (a[c] + (b[c] - a[c]) * t) * k;
+        const q = i >> 2, X = o.ox + (q % B.w), Y = o.oy + ((q / B.w) | 0), qi = (X >= o.fw / 2 ? 1 : 0) + (Y >= o.fh / 2 ? 2 : 0), [a, b] = pal[qi];
+        const t = Math.round(((0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) / 255) * n) / n; for (let c = 0; c < 3; c++) p[c] = p[c] * (1 - k) + (a[c] + (b[c] - a[c]) * t) * k;
       });
     } },
     /* --- глитч --- */
     rgbshift: {
-      m: (P, o) => Math.ceil((Math.abs(P.dx) + Math.abs(P.dy || 0)) * o.unit) + 2,
+      m: (P, o) => [Math.ceil(Math.abs(P.dx) * o.unit) + 2, Math.ceil(Math.abs(P.dy || 0) * o.unit) + 2],
       f: (B, P, env) => {
         const o = env.o, dx = P.dx * o.unit, dy = (P.dy || 0) * o.unit, out = Buf.copy(B), q = [0, 0, 0, 0];
         for (let y = 0; y < B.h; y++) for (let x = 0; x < B.w; x++) { const i = (y * B.w + x) * 4; bil(B, x + dx, y + dy, q, 0); out.d[i] = q[0]; bil(B, x - dx, y - dy, q, 0); out.d[i + 2] = q[2]; }
@@ -392,7 +475,7 @@
       });
     } },
     rowshift: {
-      m: (P, o) => Math.ceil(P.amt * o.fw) + 2,
+      m: (P, o) => [Math.ceil(P.amt * o.fw) + 2, 1], // строки сдвигаются только по горизонтали
       f: (B, P, env) => {
         const o = env.o, rnd = U.rng(P.seed || 7), bands = [];
         for (let i = 0; i < Math.round(P.n); i++) bands.push([rnd() * o.fh, (P.thin ? 0.002 + rnd() * 0.012 : 0.01 + rnd() * 0.06) * o.fh, (rnd() - 0.5) * 2 * P.amt * o.fw]);
@@ -415,7 +498,7 @@
       });
     } },
     blocks: {
-      m: (P, o) => Math.ceil((P.amt + P.size) * o.unit) + 2,
+      m: (P, o) => [Math.ceil(P.amt * o.unit) + 2, Math.ceil(P.amt * o.unit * 0.5) + 2], // сдвиг блока: ±amt по x, ±amt/2 по y
       f: (B, P, env) => {
         const o = env.o, cs = Math.max(4, P.size * o.unit), out = Buf.copy(B), q = [0, 0, 0, 0], md = P.amt * o.unit;
         for (let y = 0; y < B.h; y++) for (let x = 0; x < B.w; x++) {
@@ -477,11 +560,11 @@
       return B;
     } },
     frost: { f: (B, P, env) => {
-      const o = env.o, sc = 22 / o.unit, mn = Math.min(o.fw, o.fh);
+      const o = env.o, sc = (22 * (P.pat || 1)) / o.unit, mn = Math.min(o.fw, o.fh), wd = P.w || 1;
       return pointwise(B, (p, i) => {
         const q = i >> 2, X = o.ox + (q % B.w), Y = o.oy + ((q / B.w) | 0), dn = Math.min(X, Y, o.fw - X, o.fh - Y) / mn;
         const n = fbm(X * sc, Y * sc, 19, 5), ridge = Math.pow(1 - Math.abs(2 * fbm(X * sc * 2.3, Y * sc * 2.3, 29, 4) - 1), 4);
-        const edge = 1 - sm(0.02, 0.12 + 0.18 * n, dn), m = Math.min(1, edge * (0.45 + ridge * 0.9)) * P.k;
+        const edge = 1 - sm(0.02 * wd, (0.12 + 0.18 * n) * wd, dn), m = Math.min(1, edge * (0.45 + ridge * 0.9)) * P.k;
         p[0] = MODES.screen(p[0], 225 * m); p[1] = MODES.screen(p[1], 238 * m); p[2] = MODES.screen(p[2], 255 * m);
       });
     } },
@@ -493,9 +576,37 @@
       });
     } },
     /* --- нарисованное поверх (частицы, засветки, блики, дата) --- */
+    // пыль и царапины: каждая точка считается от координат кадра (без canvas) — тайлы совпадают с целым кадром байт в байт.
+    // Пятнышки — эллипсы с краем в 1 px; царапины — тонкие почти вертикальные линии (толщина — доля кадра, не тоньше 1 px).
+    dust: { f: (B, P, env) => {
+      const o = env.o, list = dustList(P), k = P.k == null ? 1 : P.k, d = B.d, w = B.w, h = B.h, U2 = o.unit;
+      const put = (x, y, c, a) => { const i = (y * w + x) * 4; d[i] += (c[0] - d[i]) * a; d[i + 1] += (c[1] - d[i + 1]) * a; d[i + 2] += (c[2] - d[i + 2]) * a; };
+      for (const q of list) {
+        if (q.line) {
+          const L = q.len * U2, cx = q.u * o.fw, cy = o.fh / 2, ta = Math.tan(q.rot), wd = q.wd * U2, hw = Math.max(0.5, wd / 2), al = q.a * k * Math.min(1, wd);
+          const ya = Math.max(0, Math.floor(cy - L / 2 - o.oy)), yb = Math.min(h - 1, Math.ceil(cy + L / 2 - o.oy));
+          if (cx + L * 0.1 + 3 < o.ox || cx - L * 0.1 - 3 > o.ox + w) continue;
+          for (let y = ya; y <= yb; y++) {
+            const Y = o.oy + y + 0.5, t = (Y - cy) / L; if (t < -0.5 || t > 0.5) continue;
+            const xc = cx + (Y - cy) * ta + (1 - 4 * t * t) * q.bend * L, a = al * sm(0, 0.06, 0.5 - Math.abs(t)) * (0.45 + 0.55 * vnoise(t * 18, 0.5, q.seed));
+            for (let x = Math.max(0, Math.floor(xc - hw - 1 - o.ox)), x1 = Math.min(w - 1, Math.ceil(xc + hw + 1 - o.ox)); x <= x1; x++) {
+              const cov = Math.min(1, Math.max(0, hw + 0.5 - Math.abs(o.ox + x + 0.5 - xc))); if (cov > 0) put(x, y, q.c, a * cov);
+            }
+          }
+          continue;
+        }
+        const X = q.u * o.fw, Y = q.v * o.fh, r = Math.max(0.35, q.r * U2), ry = r * 0.6, ca = Math.cos(q.rot), sa = Math.sin(q.rot), e = r + 1.5, al = q.a * k * Math.min(1, ry * 2);
+        const x0 = Math.max(0, Math.floor(X - e - o.ox)), x1 = Math.min(w - 1, Math.ceil(X + e - o.ox)), y0 = Math.max(0, Math.floor(Y - e - o.oy)), y1 = Math.min(h - 1, Math.ceil(Y + e - o.oy));
+        for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+          const dx = o.ox + x + 0.5 - X, dy = o.oy + y + 0.5 - Y, u = dx * ca + dy * sa, v = -dx * sa + dy * ca;
+          const sd = (Math.sqrt((u / r) ** 2 + (v / ry) ** 2) - 1) * Math.max(0.5, ry), cov = Math.min(1, Math.max(0, 0.5 - sd)); if (cov > 0) put(x, y, q.c, al * cov);
+        }
+      }
+      return B;
+    } },
     particles: { f: (B, P, env) => {
       const o = env.o, list = particles(P, o, env), k = P.k == null ? 1 : P.k, U2 = o.unit;
-      const comp = P.kind === 'confetti' || P.kind === 'dust' ? 'source-over' : 'screen';
+      const comp = P.kind === 'confetti' ? 'source-over' : 'screen';
       return draw(B, o, (x) => {
         for (const q of list) {
           const X = q.u * o.fw, Y = q.v * o.fh, r = q.r * U2; if (!inView(o, B, X, Y, r * (q.reach || 1.2))) continue;
@@ -505,11 +616,12 @@
         }
       }, comp);
     } },
+    // засветка: v — набор пятен, shift > 0.5 — отразить по горизонтали, dx/dy — сдвиг (доли кадра), sc — размер пятен
     leak: { f: (B, P, env) => {
-      const o = env.o, set = LEAKS[Math.round(P.v) % LEAKS.length], fl = P.shift > 0.5, L = Math.max(o.fw, o.fh);
+      const o = env.o, set = LEAKS[Math.round(P.v) % LEAKS.length], fl = P.shift > 0.5, L = Math.max(o.fw, o.fh), sc = P.sc == null ? 1 : P.sc;
       return draw(B, o, (x) => {
-        for (const [u0, v, r, col, shape] of set) {
-          const u = fl ? 1 - u0 : u0, X = u * o.fw, Y = v * o.fh, rr = r * L;
+        for (const [u0, v0, r, col, shape] of set) {
+          const u = (fl ? 1 - u0 : u0) + (P.dx || 0), v = v0 + (P.dy || 0), X = u * o.fw, Y = v * o.fh, rr = r * L * sc;
           if (shape === 'band') { const g = x.createLinearGradient(X - rr, 0, X + rr, 0); g.addColorStop(0, rgba(col, 0)); g.addColorStop(0.5, rgba(col, 0.85 * P.k)); g.addColorStop(1, rgba(col, 0)); x.fillStyle = g; x.fillRect(X - rr, 0, rr * 2, o.fh); continue; }
           const g = x.createRadialGradient(X, Y, 0, X, Y, rr); g.addColorStop(0, rgba(col, 0.9 * P.k)); g.addColorStop(0.45, rgba(col, 0.4 * P.k)); g.addColorStop(1, rgba(col, 0));
           x.fillStyle = g; x.fillRect(X - rr, Y - rr, rr * 2, rr * 2);
@@ -527,13 +639,14 @@
         for (const [t, r, col, a] of ghosts) blob(SX + (CX - SX) * t, SY + (CY - SY) * t, r * U2, col, a * k);
       }, 'screen');
     } },
-    stamp: { f: (B, P, env) => {
-      const o = env.o, t = env.op.text || "'26 12 15", fs = 0.042 * o.unit, X = o.fw - 0.05 * o.unit, Y = o.fh - 0.045 * o.unit;
+    // надпись в углу (дата): шрифт из fonts.json (см. labelFamily), size — доля длинной стороны, glow — сила свечения
+    label: { f: (B, P, env) => {
+      const o = env.o, t = env.op.text || "'26 12 15", fs = P.size * o.unit, X = o.fw - 0.05 * o.unit, Y = o.fh - 0.045 * o.unit, k = P.k == null ? 1 : P.k, gw = P.glow == null ? 1 : P.glow;
       return draw(B, o, (x) => {
-        x.font = `bold ${fs}px 'DS-Digital', 'Courier New', monospace`; x.textAlign = 'right'; x.textBaseline = 'alphabetic';
+        x.font = `700 ${fs}px ${labelFamily()}`; x.textAlign = 'right'; x.textBaseline = 'alphabetic'; x.lineJoin = 'round';
         x.globalCompositeOperation = 'screen';
-        for (const [w, a] of [[0.5, 0.12], [0.3, 0.2], [0.12, 0.35]]) { x.lineWidth = fs * w; x.lineJoin = 'round'; x.strokeStyle = `rgba(255,110,30,${a * P.k})`; x.strokeText(t, X, Y); }
-        x.fillStyle = `rgba(255,170,60,${0.95 * P.k})`; x.fillText(t, X, Y);
+        if (gw > 0) for (const [w, a] of [[0.5, 0.12], [0.3, 0.2], [0.12, 0.35]]) { x.lineWidth = fs * w; x.strokeStyle = `rgba(255,110,30,${Math.min(1, a * k * gw)})`; x.strokeText(t, X, Y); }
+        x.fillStyle = `rgba(255,170,60,${0.95 * k})`; x.fillText(t, X, Y);
       });
     } },
     border8: { f: (B, P, env) => {
@@ -569,12 +682,10 @@
       for (const a of [0, Math.PI / 2]) { x.save(); x.rotate(a); const g = x.createLinearGradient(-r * 3, 0, r * 3, 0); g.addColorStop(0, rgba(col, 0)); g.addColorStop(0.5, rgba(col, 1)); g.addColorStop(1, rgba(col, 0)); x.fillStyle = g; x.fillRect(-r * 3, -r * 0.08, r * 6, r * 0.16); x.restore(); }
     },
     drop(x, r, col) { const g = x.createLinearGradient(0, -r * 6, 0, r * 6); g.addColorStop(0, rgba(col, 0)); g.addColorStop(0.5, rgba(col, 0.9)); g.addColorStop(1, rgba(col, 0)); x.fillStyle = g; x.fillRect(-r * 0.5, -r * 6, r, r * 12); },
-    speck(x, r, col) { x.fillStyle = col; x.beginPath(); x.ellipse(0, 0, r, r * 0.6, 0, 0, 7); x.fill(); },
-    scratch(x, r, col) { x.strokeStyle = col; x.lineWidth = Math.max(0.6, r * 0.05); x.beginPath(); x.moveTo(0, -r * 0.5); x.quadraticCurveTo(r * 0.02, 0, -r * 0.01, r * 0.5); x.stroke(); },
   };
   const pcache = new Map();
   function particles(P, o, env) {
-    const key = JSON.stringify([P.kind, Math.round(P.n), P.size, P.seed, P.ang, P.bright, P.scratches, (o.fw / o.fh).toFixed(3), env.lumKey || '']);
+    const key = JSON.stringify([P.kind, Math.round(P.n), P.size, P.seed, P.ang, P.bright, (o.fw / o.fh).toFixed(3), env.lumKey || '']);
     if (pcache.has(key)) return pcache.get(key);
     const rnd = U.rng((P.seed || 1) * 7919 + 13), out = [], n = Math.round(P.n), A = o.fw / o.fh;
     const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
@@ -590,14 +701,12 @@
           out.push({ u: t, v: vv, r: P.size * (0.6 + rnd() * 0.8), a: 0.65 + rnd() * 0.35, shape: 'bokeh', color: pick(['#ffcf70', '#ff9f43', '#ffe6a7', '#ff6b6b', '#fff3c4']), reach: 1.1 }); break;
         }
         case 'rain': out.push({ u, v, r: P.size * (0.6 + rnd() * 0.8), a: 0.18 + rnd() * 0.3, rot: (((P.ang || 100) - 90) * Math.PI) / 180, shape: 'drop', color: '#dfe9f5', reach: 7 }); break;
-        case 'dust': out.push({ u, v, r: P.size * (0.5 + rnd() * 1.5), a: 0.5 + rnd() * 0.5, rot: rnd() * 6.3, shape: 'speck', color: rnd() < 0.6 ? '#1a1612' : '#f4efe6' }); break;
         case 'sparkle': {
           if (P.bright != null && env.lumAt && env.lumAt(u, v) < P.bright) continue;
           out.push({ u, v, r: P.size * (0.5 + rnd()), a: 0.7 + rnd() * 0.3, rot: rnd() * 0.8, shape: 'twinkle', color: pick(['#ffffff', '#fff4d6', '#e6f3ff']), reach: 3.2 }); break;
         }
       }
     }
-    if (P.kind === 'dust') for (let i = 0; i < Math.round(P.scratches || 0); i++) out.push({ u: rnd(), v: 0.5, r: 0.5 + rnd() * 0.9, a: 0.25 + rnd() * 0.35, rot: (rnd() - 0.5) * 0.03, shape: 'scratch', color: rnd() < 0.5 ? '#f3eee4' : '#18140f', reach: 0.6 });
     pcache.set(key, out); while (pcache.size > 24) pcache.delete(pcache.keys().next().value);
     return out;
   }
@@ -605,8 +714,9 @@
   /* ===================== переназначение координат (зеркала, сфера…) ===================== */
   // (u, v) выхода → (u', v') источника в долях кадра; null — пусто
   const MAPS = {
-    mirrorL: (u, v) => [u > 0.5 ? 1 - u : u, v], mirrorR: (u, v) => [u < 0.5 ? 1 - u : u, v],
-    mirrorT: (u, v) => [u, v > 0.5 ? 1 - v : v], mirrorB: (u, v) => [u, v < 0.5 ? 1 - v : v],
+    // зеркала: off — сдвиг отражаемой половины (0..0,5 кадра)
+    mirrorL: (u, v, P) => [(u > 0.5 ? 1 - u : u) + (P.off || 0), v], mirrorR: (u, v, P) => [(u < 0.5 ? 1 - u : u) - (P.off || 0), v],
+    mirrorT: (u, v, P) => [u, (v > 0.5 ? 1 - v : v) + (P.off || 0)], mirrorB: (u, v, P) => [u, (v < 0.5 ? 1 - v : v) - (P.off || 0)],
     zoom: (u, v, P) => [0.5 + (u - 0.5) / P.z, 0.5 + (v - 0.5) / P.z],
     shrink: (u, v, P) => { const x = 0.5 + (u - 0.5) / P.f, y = 0.5 + (v - 0.5) / P.f; return x < -0.01 || x > 1.01 || y < -0.01 || y > 1.01 ? null : [x, y]; },
     quad: (u, v) => [(u * 2) % 1, (v * 2) % 1],
@@ -617,7 +727,7 @@
       let su = 0.5 + (r * Math.cos(a - (P.rot || 0))) / A, sv = 0.5 + r * Math.sin(a - (P.rot || 0));
       su = su < 0 ? -su : su > 1 ? 2 - su : su; sv = sv < 0 ? -sv : sv > 1 ? 2 - sv : sv; return [su, sv];
     },
-    fisheye: (u, v, P, A) => { const x = (u - 0.5) * A, y = v - 0.5, R0 = 0.5 * Math.hypot(A, 1), r = Math.hypot(x, y) / R0, f = 1 - P.k * (1 - r * r); return [0.5 + (x * f) / A, 0.5 + y * f]; },
+    fisheye: (u, v, P, A) => { const cx = P.cx == null ? 0.5 : P.cx, cy = P.cy == null ? 0.5 : P.cy, x = (u - cx) * A, y = v - cy, R0 = 0.5 * Math.hypot(A, 1), r = Math.hypot(x, y) / R0, f = 1 - P.k * (1 - r * r); return [cx + (x * f) / A, cy + y * f]; },
     sphere: (u, v, P, A) => {
       const x = (u - 0.5) * A, y = v - 0.5, Rr = P.r * 0.5 * Math.min(A, 1) * 2, r = Math.hypot(x, y); if (r >= Rr || r < 1e-9) return [u, v];
       const t = r / Rr, f = ((Math.asin(t) * 2) / Math.PI) / t, ff = 1 + (f - 1) * P.k; return [0.5 + (x * ff) / A, 0.5 + y * ff];
@@ -625,88 +735,97 @@
   };
 
   /* ===================== рецепты ===================== */
-  const P1 = (id, n, def, min = 0, max = 100, int) => ({ id, n, def, min, max, int });
+  // Параметр: значение в процентах min..max (в рецепте — доля 0..1, у int — целое как есть)
+  const P1 = (id, n, def, min = 0, max = 100, int, x) => Object.assign({ id, n, def, min, max, int }, x);
+  // Переключатель «Вкл/Выкл» (в рецепте 0 или 1); needs — что нужно, когда он включён (например, маска человека)
+  const SW = (id, n, on, x) => Object.assign({ id, n, def: on ? 100 : 0, min: 0, max: 100, bool: true }, x);
   const CATS = [['blur', 'Размытие'], ['light', 'Свет'], ['retro', 'Плёнка и ретро'], ['glitch', 'Глитч'], ['art', 'Арт'], ['mirror', 'Зеркало'], ['winter', 'Зима и праздники'], ['mood', 'Настроение']];
   const WARM = [1.08, 0.02, 0, 0.02, 0, 1.0, 0, 0.01, 0, 0, 0.88, 0];
   const COOL = [0.92, 0, 0.02, 0, 0, 1.0, 0.02, 0, 0.02, 0, 1.1, 0.03];
   const SEPIA = [0.393, 0.769, 0.189, 0, 0.349, 0.686, 0.168, 0, 0.272, 0.534, 0.131, 0];
+  // матрица цвета «от единичной к M»: при параметре p = 0,5 — ровно M, при 0 — без изменений, при 1 — вдвое сильнее
+  const lerpM = (M, p) => M.map((x, i) => { const e = i % 5 === 0 && i < 11 ? 1 : 0; return x === e ? x : `=${e}+(${x - e})*${p}*2`; });
   const L = [];
   const add = (cat, id, name, rec) => L.push(Object.assign({ id, name, cat, params: [] }, rec));
+  const PERSON = { needs: 'person' };
 
   // — Размытие —
-  add('blur', 'blur', 'Гауссово', { steps: [{ op: 'blur', r: '=1+s*18' }] });
+  add('blur', 'blur', 'Гауссово', { params: [P1('a', 'Блики', 0), SW('b', 'Человек резкий', false, PERSON)], lowOn: '=a>0', low: [{ op: 'thr', t: 0.7, soft: 0.15 }, { op: 'blur', r: '=6+s*16' }], steps: [{ op: 'save', as: 'o' }, { op: 'blur', r: '=1+s*18' }, { op: 'over', from: 'low', mode: 'screen', k: '=a*1.2' }, { op: 'personkeep', from: 'o', k: '=b' }] });
   add('blur', 'spin', 'Радиальное', { params: [P1('a', 'Ясный центр', 25), P1('b', 'Центр X', 50), P1('c', 'Центр Y', 50)], low: [{ op: 'spin', cx: '=b', cy: '=c', amt: '=0.05+s*0.3' }], steps: [{ op: 'radialmix', cx: '=b', cy: '=c', r: '=a*0.6', soft: 0.25 }] });
   add('blur', 'zoom', 'Зум', { params: [P1('a', 'Ясный центр', 20), P1('b', 'Центр X', 50), P1('c', 'Центр Y', 50)], low: [{ op: 'zoom', cx: '=b', cy: '=c', amt: '=0.05+s*0.3' }], steps: [{ op: 'radialmix', cx: '=b', cy: '=c', r: '=a*0.6', soft: 0.25 }] });
   add('blur', 'motion', 'Движение', { params: [P1('a', 'Угол', 0, 0, 180)], steps: [{ op: 'motion', len: '=0.006+s*0.05', ang: '=a*100' }] });
   add('blur', 'portrait', 'Портрет (боке)', { needs: 'person', params: [P1('a', 'Свет боке', 30)], low: [{ op: 'save', as: 'o' }, { op: 'thr', t: 0.7, soft: 0.15 }, { op: 'blur', r: 10 }, { op: 'save', as: 'h' }, { op: 'load', from: 'o' }, { op: 'blur', r: '=4+s*12' }, { op: 'over', from: 'h', mode: 'screen', k: '=a*1.5' }], steps: [{ op: 'personmix', k: 1 }] });
   add('blur', 'tilt', 'Тилт-шифт', { params: [P1('a', 'Положение', 55), P1('b', 'Ширина', 20)], low: [{ op: 'blur', r: '=3+s*10' }], steps: [{ op: 'tiltmix', pos: '=a', width: '=b*0.5', soft: 0.18 }, { op: 'sat', k: 1.15 }] });
-  add('blur', 'dualframe', 'Двойная рамка', { params: [P1('a', 'Масштаб', 74, 50, 95), P1('b', 'Скругление', 30), P1('c', 'Тень', 60)], low: [{ op: 'lmap', map: 'zoom', z: 1.25 }, { op: 'blur', r: '=6+s*16' }], pull: [{ as: 'cur', map: 'shrink', f: '=a' }], steps: [{ op: 'dualframe', f: '=a', radius: '=b', shadow: '=c' }] });
-  add('blur', 'smudge', 'Размазывание', { params: [P1('a', 'Длина', 50)], steps: [{ op: 'flow', len: '=(0.01+a*0.05)*(0.3+s*0.7)', seed: 3 }] });
-  add('blur', 'longexp', 'Длинная выдержка', { params: [P1('a', 'Угол', 0, 0, 180), P1('b', 'Человек резкий', 0)], low: [{ op: 'motion', len: '=0.05+s*0.2', ang: '=a*100' }], steps: [{ op: 'save', as: 'o' }, { op: 'over', from: 'low', mode: 'normal', k: '=0.35+s*0.5' }, { op: 'personkeep', from: 'o', k: '=b' }] });
-  add('blur', 'fuzzy', 'Пушистость', { low: [{ op: 'thr', t: 0.55, soft: 0.2 }, { op: 'blur', r: 12 }], steps: [{ op: 'save', as: 'o' }, { op: 'rgbshift', dx: '=0.002+s*0.004', dy: 0 }, { op: 'blur', r: '=0.6+s*1.5' }, { op: 'blend', from: 'o', mode: 'lighten', k: 0.7 }, { op: 'over', from: 'low', mode: 'screen', k: '=s*0.5' }] });
-  add('blur', 'velvet', 'Бархатная дымка', { low: [{ op: 'blur', r: '=10+s*14' }], steps: [{ op: 'over', from: 'low', mode: 'soft', k: '=0.4+s*0.5' }, { op: 'over', from: 'low', mode: 'screen', k: '=s*0.35' }, { op: 'bc', b: 0, c: '=1-s*0.15' }, { op: 'mat', m: [1.04, 0.02, 0, 0.01, 0, 1, 0, 0.005, 0, 0, 0.94, 0] }] });
+  // «Сила» здесь — ещё и размытие фона (sHint — подсказка в подписи ползунка)
+  add('blur', 'dualframe', 'Двойная рамка', { sHint: 'размытие фона', params: [P1('a', 'Масштаб', 74, 50, 95), P1('b', 'Скругление', 30), P1('c', 'Тень', 60)], low: [{ op: 'lmap', map: 'zoom', z: 1.25 }, { op: 'blur', r: '=6+s*16' }], pull: [{ as: 'cur', map: 'shrink', f: '=a' }], steps: [{ op: 'dualframe', f: '=a', radius: '=b', shadow: '=c' }] });
+  add('blur', 'smudge', 'Размазывание', { params: [P1('a', 'Длина', 50), P1('b', 'Угол', 0, 0, 180), P1('c', 'Случайность', 100)], steps: [{ op: 'flow', len: '=(0.01+a*0.05)*(0.3+s*0.7)', ang: '=b*100', rnd: '=c', seed: 3 }] });
+  add('blur', 'longexp', 'Длинная выдержка', { params: [P1('a', 'Угол', 0, 0, 180), SW('b', 'Человек резкий', false, PERSON)], low: [{ op: 'motion', len: '=0.05+s*0.2', ang: '=a*100' }], steps: [{ op: 'save', as: 'o' }, { op: 'over', from: 'low', mode: 'normal', k: '=0.35+s*0.5' }, { op: 'personkeep', from: 'o', k: '=b' }] });
+  add('blur', 'fuzzy', 'Пушистость', { params: [P1('a', 'Дрожание', 30), P1('b', 'Сдвиг цвета', 50), P1('c', 'Свечение', 50)], low: [{ op: 'thr', t: 0.55, soft: 0.2 }, { op: 'blur', r: 12 }], steps: [{ op: 'save', as: 'o' }, { op: 'jitter', r: '=a*6*(0.4+s)' }, { op: 'rgbshift', dx: '=(0.002+s*0.004)*b*2', dy: 0 }, { op: 'blur', r: '=0.6+s*1.5' }, { op: 'blend', from: 'o', mode: 'lighten', k: 0.7 }, { op: 'over', from: 'low', mode: 'screen', k: '=s*c' }] });
+  add('blur', 'velvet', 'Бархатная дымка', { params: [P1('a', 'Размытие', 50), P1('b', 'Тепло', 50), P1('c', 'Дымка', 50)], low: [{ op: 'blur', r: '=(10+s*14)*(0.4+a*1.2)' }], steps: [{ op: 'over', from: 'low', mode: 'soft', k: '=0.4+s*0.5' }, { op: 'over', from: 'low', mode: 'screen', k: '=s*c*0.7' }, { op: 'bc', b: 0, c: '=1-s*0.15' }, { op: 'mat', m: ['=1+b*0.08', '=b*0.04', 0, '=b*0.02', 0, 1, 0, '=b*0.01', 0, 0, '=1-b*0.12', 0] }] });
 
   // — Свет —
   add('light', 'glow', 'Свечение', { params: [P1('a', 'Порог', 45)], low: [{ op: 'thr', t: '=0.3+a*0.5', soft: 0.25 }, { op: 'blur', r: 14 }], steps: [{ op: 'over', from: 'low', mode: 'screen', k: '=s*1.4' }] });
-  ['тёплая', 'розовая', 'закат', 'янтарь', 'мята', 'фиолет', 'радуга', 'края', 'полоса', 'вспышка'].forEach((nm, i) =>
-    add('light', 'leak' + (i + 1), 'Засветка: ' + nm, { params: [P1('a', 'Отразить', 0)], steps: [{ op: 'leak', v: i, k: '=s', shift: '=a' }] }));
+  ['тёплая', 'розовая', 'закат', 'янтарь', 'мята', 'фиолет', 'радуга', 'края', 'полоса'].forEach((nm, i) =>
+    add('light', 'leak' + (i + 1), 'Засветка: ' + nm, { params: [SW('a', 'Отразить', false), P1('b', 'Размер', 50)], steps: [{ op: 'leak', v: i, k: '=s', shift: '=a', sc: '=0.5+b' }] }));
+  // «вспышка» симметрична — вместо отражения её можно сдвинуть
+  add('light', 'leak10', 'Засветка: вспышка', { params: [P1('a', 'Центр X', 50), P1('b', 'Центр Y', 50), P1('c', 'Размер', 50)], steps: [{ op: 'leak', v: 9, k: '=s', dx: '=a-0.5', dy: '=b-0.5', sc: '=0.5+c' }] });
   add('light', 'flare', 'Блик объектива', { params: [P1('a', 'Источник X', 78), P1('b', 'Источник Y', 22)], steps: [{ op: 'flare', x: '=a', y: '=b', k: '=s' }] });
   add('light', 'prism', 'Призма', { params: [P1('a', 'Угол радуги', 35, 0, 180)], steps: [{ op: 'prism', amt: '=0.003+s*0.01' }, { op: 'rainbow', k: '=s*0.4', ang: '=a*100' }] });
   add('light', 'rays', 'Лучи', { params: [P1('a', 'Источник X', 70), P1('b', 'Источник Y', 10)], low: [{ op: 'thr', t: 0.6, soft: 0.2 }, { op: 'zoom', cx: '=a', cy: '=b', amt: 0.45 }], steps: [{ op: 'over', from: 'low', mode: 'screen', k: '=s*1.6' }] });
   add('light', 'neonedge', 'Неон-контур', { params: [P1('a', 'Цвет', 85)], steps: [{ op: 'save', as: 'o' }, { op: 'edges', r: 1.2, k: 3 }, { op: 'colorize', hue: '=a' }, { op: 'save', as: 'e' }, { op: 'blur', r: 3 }, { op: 'save', as: 'g' }, { op: 'load', from: 'o' }, { op: 'bc', b: '=-0.35*s', c: 1 }, { op: 'over', from: 'e', mode: 'screen', k: 1 }, { op: 'over', from: 'g', mode: 'screen', k: '=0.4+s*0.8' }] });
   add('light', 'sparkle', 'Искры', { params: [P1('a', 'Количество', 50), P1('b', 'Размер', 40)], steps: [{ op: 'particles', kind: 'sparkle', n: '=60+a*400', size: '=0.006+b*0.02', bright: 0.6, seed: 5, k: '=0.5+s*0.5' }] });
-  add('light', 'starfilter', 'Звёздный фильтр', { low: [{ op: 'thr', t: 0.72, soft: 0.12 }, { op: 'streak', len: '=0.06+s*0.14', angs: [45, 135] }], steps: [{ op: 'over', from: 'low', mode: 'screen', k: '=0.6+s*1.2' }] });
+  add('light', 'starfilter', 'Звёздный фильтр', { params: [P1('a', 'Лучей', 2, 2, 4, true), P1('b', 'Поворот', 0, 0, 90), P1('c', 'Порог', 50)], low: [{ op: 'thr', t: '=0.6+c*0.24', soft: 0.12 }, { op: 'streak', len: '=0.06+s*0.14', angs: '=Array.from({ length: a }, (_, i) => 45 + b * 100 + (i * 180) / a)' }], steps: [{ op: 'over', from: 'low', mode: 'screen', k: '=0.6+s*1.2' }] });
 
   // — Плёнка и ретро —
-  add('retro', 'dust', 'Пыль и царапины', { params: [P1('a', 'Царапины', 50)], steps: [{ op: 'particles', kind: 'dust', n: '=120+s*600', size: 0.0015, scratches: '=a*12', seed: 9, k: 1 }, { op: 'noise', k: '=s*0.05', size: 1.2, mono: 1 }] });
-  add('retro', 'vhs', 'VHS', { steps: [{ op: 'motion', len: '=0.002+s*0.003', ang: 0 }, { op: 'rgbshift', dx: '=0.002+s*0.004', dy: 0 }, { op: 'sat', k: '=1-s*0.25' }, { op: 'scan', period: 3, k: '=s*0.25' }, { op: 'rowshift', n: 6, amt: '=s*0.015', seed: 5, thin: 1 }, { op: 'noise', k: '=s*0.1', size: 1, mono: 0 }, { op: 'mat', m: [1, 0, 0.04, 0, 0, 0.96, 0.04, 0.01, 0.03, 0, 1, 0.02] }] });
+  add('retro', 'dust', 'Пыль и царапины', { params: [P1('a', 'Царапины', 50), P1('b', 'Пылинки', 50), P1('c', 'Зерно', 50)], steps: [{ op: 'dust', n: '=(120+s*600)*b*2', size: 0.0015, scratches: '=a*12', seed: 9, k: 1 }, { op: 'noise', k: '=s*0.1*c', size: 1.2, mono: 1 }] });
+  add('retro', 'vhs', 'VHS', { params: [P1('a', 'Помехи', 50), P1('b', 'Сдвиг цвета', 50), P1('c', 'Строки', 50)], steps: [{ op: 'motion', len: '=0.002+s*0.003', ang: 0 }, { op: 'rgbshift', dx: '=(0.002+s*0.004)*b*2', dy: 0 }, { op: 'sat', k: '=1-s*0.25' }, { op: 'scan', period: 3, k: '=s*0.5*c' }, { op: 'rowshift', n: 6, amt: '=s*0.03*c', seed: 5, thin: 1 }, { op: 'noise', k: '=s*0.2*a', size: 1, mono: 0 }, { op: 'mat', m: [1, 0, 0.04, 0, 0, 0.96, 0.04, 0.01, 0.03, 0, 1, 0.02] }] });
   add('retro', 'crt', 'CRT-экран', { params: [P1('a', 'Строки', 30)], steps: [{ op: 'scan', period: '=2.5+a*4', k: '=s*0.55' }, { op: 'rgbmask', k: '=s*0.35', period: '=2.5+a*4' }, { op: 'bc', b: 0.04, c: 1.1 }, { op: 'vig', k: '=s*0.7', r: 0.55, soft: 0.5 }] });
-  add('retro', 'polaroid', 'Полароид', { mix: true, steps: [{ op: 'chan', r: [0.06, 0.95, 1], g: [0.05, 1, 0.97], b: [0.1, 1.05, 0.9] }, { op: 'sat', k: 0.85 }, { op: 'vig', k: 0.35, r: 0.6, soft: 0.5, color: '#3a2a1a' }] });
-  add('retro', 'sepia', 'Сепия', { mix: true, steps: [{ op: 'mat', m: SEPIA }] });
-  add('retro', 'burnt', 'Выгоревшая плёнка', { mix: true, steps: [{ op: 'chan', r: [0.12, 0.9, 1], g: [0.08, 1, 0.9], b: [0.15, 1.1, 0.8] }, { op: 'sat', k: 0.7 }, { op: 'leak', v: 7, k: 0.7, shift: 0 }, { op: 'noise', k: 0.05, size: 1.4, mono: 1 }] });
-  add('retro', 'datestamp', 'Дата в углу', { steps: [{ op: 'stamp', k: '=0.5+s*0.5' }] });
-  add('retro', 'crossproc', 'Кросс-процесс', { mix: true, steps: [{ op: 'chan', r: [0, 0.85, 1.05], g: [0.02, 0.9, 1], b: [0.15, 1.25, 0.85] }, { op: 'sat', k: 1.2 }, { op: 'bc', b: 0, c: 1.1 }] });
-  add('retro', 'infrared', 'Инфракрасная плёнка', { mix: true, steps: [{ op: 'mat', m: [0.2, 1.0, 0, 0, 0.8, 0.15, 0, 0, 0, 0.1, 0.9, 0] }, { op: 'sat', k: 1.1 }, { op: 'bc', b: 0.03, c: 1.05 }] });
-  add('retro', 'film8', 'Плёнка 8 мм', { steps: [{ op: 'chan', r: [0.05, 0.95, 1], g: [0.04, 1, 0.95], b: [0.08, 1, 0.85] }, { op: 'noise', k: '=0.04+s*0.1', size: 1.6, mono: 1 }, { op: 'particles', kind: 'dust', n: '=60+s*200', size: 0.0015, scratches: 4, seed: 17, k: 1 }, { op: 'border8', k: '=s' }] });
-  add('retro', 'lomo', 'Ломо', { steps: [{ op: 'sat', k: '=1+s*0.5' }, { op: 'bc', b: 0, c: '=1+s*0.3' }, { op: 'chan', r: [0, 0.95, 1], g: [0, 0.95, 1], b: [0.05, 1.1, 0.9] }, { op: 'vig', k: '=0.4+s*0.5', r: 0.45, soft: 0.45 }] });
+  add('retro', 'polaroid', 'Полароид', { mix: true, params: [P1('a', 'Выцветание', 50), P1('b', 'Виньетка', 50)], steps: [{ op: 'chan', r: ['=a*0.12', 0.95, 1], g: ['=a*0.1', 1, 0.97], b: ['=a*0.2', 1.05, 0.9] }, { op: 'sat', k: 0.85 }, { op: 'vig', k: '=b*0.7', r: 0.6, soft: 0.5, color: '#3a2a1a' }] });
+  add('retro', 'sepia', 'Сепия', { mix: true, params: [P1('a', 'Тон', 100, 0, 200), P1('b', 'Контраст', 50)], steps: [{ op: 'mat', m: SEPIA }, { op: 'sat', k: '=a' }, { op: 'bc', b: 0, c: '=0.8+b*0.4' }] });
+  add('retro', 'burnt', 'Выгоревшая плёнка', { mix: true, params: [P1('a', 'Засветка', 50), P1('b', 'Зерно', 50)], steps: [{ op: 'chan', r: [0.12, 0.9, 1], g: [0.08, 1, 0.9], b: [0.15, 1.1, 0.8] }, { op: 'sat', k: 0.7 }, { op: 'leak', v: 7, k: '=a*1.4', shift: 0 }, { op: 'noise', k: '=b*0.1', size: 1.4, mono: 1 }] });
+  add('retro', 'datestamp', 'Дата в углу', { params: [P1('a', 'Размер', 50), P1('b', 'Свечение', 50)], steps: [{ op: 'label', size: '=0.028+a*0.028', glow: '=b*2', k: '=0.5+s*0.5' }] });
+  add('retro', 'crossproc', 'Кросс-процесс', { mix: true, params: [P1('a', 'Контраст', 50), P1('b', 'Насыщенность', 50)], steps: [{ op: 'chan', r: [0, 0.85, 1.05], g: [0.02, 0.9, 1], b: [0.15, 1.25, 0.85] }, { op: 'sat', k: '=0.8+b*0.8' }, { op: 'bc', b: 0, c: '=0.9+a*0.4' }] });
+  add('retro', 'infrared', 'Инфракрасная плёнка', { mix: true, params: [P1('a', 'Насыщенность', 50), P1('b', 'Контраст', 50)], steps: [{ op: 'mat', m: [0.2, 1.0, 0, 0, 0.8, 0.15, 0, 0, 0, 0.1, 0.9, 0] }, { op: 'sat', k: '=0.5+a*1.2' }, { op: 'bc', b: 0.03, c: '=0.85+b*0.4' }] });
+  add('retro', 'film8', 'Плёнка 8 мм', { params: [P1('a', 'Зерно', 50), P1('b', 'Пыль', 50), SW('c', 'Рамка', true)], steps: [{ op: 'chan', r: [0.05, 0.95, 1], g: [0.04, 1, 0.95], b: [0.08, 1, 0.85] }, { op: 'noise', k: '=(0.04+s*0.1)*a*2', size: 1.6, mono: 1 }, { op: 'dust', n: '=(60+s*200)*b*2', size: 0.0015, scratches: '=4*b*2', seed: 17, k: 1 }, { op: 'border8', k: '=s*c' }] });
+  add('retro', 'lomo', 'Ломо', { params: [P1('a', 'Виньетка', 50), P1('b', 'Насыщенность', 50)], steps: [{ op: 'sat', k: '=1+s*b' }, { op: 'bc', b: 0, c: '=1+s*0.3' }, { op: 'chan', r: [0, 0.95, 1], g: [0, 0.95, 1], b: [0.05, 1.1, 0.9] }, { op: 'vig', k: '=(0.4+s*0.5)*a*2', r: 0.45, soft: 0.45 }] });
 
   // — Глитч —
   add('glitch', 'rgbshift', 'RGB-сдвиг', { params: [P1('a', 'По вертикали', 0)], steps: [{ op: 'rgbshift', dx: '=0.002+s*0.02', dy: '=a*s*0.02' }] });
-  add('glitch', 'glitch', 'Цифровой глитч', { steps: [{ op: 'rowshift', n: '=6+s*22', amt: '=s*0.09', seed: 7 }, { op: 'rgbshift', dx: '=0.004+s*0.02', dy: 0 }] });
-  add('glitch', 'stripes', 'Полосы', { steps: [{ op: 'stripes', n: '=4+s*20', seed: 11, k: '=0.5+s*0.5' }] });
-  add('glitch', 'rowshift', 'Сдвиг строк', { steps: [{ op: 'rowshift', n: '=20+s*80', amt: '=0.01+s*0.05', seed: 13, thin: 1 }] });
-  add('glitch', 'pixel', 'Пикселизация', { steps: [{ op: 'pixelate', size: '=0.01+s*0.05' }] });
-  add('glitch', 'bars', 'Мозаика-полосы', { steps: [{ op: 'pixelate', size: '=0.006+s*0.025', ar: 8 }] });
+  add('glitch', 'glitch', 'Цифровой глитч', { params: [P1('a', 'Полосы', 50), P1('b', 'Сдвиг цвета', 50), P1('c', 'Вариант', 0, 0, 9, true)], steps: [{ op: 'rowshift', n: '=(6+s*22)*(0.2+a*1.6)', amt: '=s*0.09', seed: '=7+c*13' }, { op: 'rgbshift', dx: '=(0.004+s*0.02)*b*2', dy: 0 }] });
+  add('glitch', 'stripes', 'Полосы', { params: [P1('a', 'Количество', 50), P1('b', 'Вариант', 0, 0, 9, true)], steps: [{ op: 'stripes', n: '=(4+s*20)*a*2', seed: '=11+b*13', k: '=0.5+s*0.5' }] });
+  add('glitch', 'rowshift', 'Сдвиг строк', { params: [P1('a', 'Сдвиг', 50), P1('b', 'Количество', 50), P1('c', 'Вариант', 0, 0, 9, true)], steps: [{ op: 'rowshift', n: '=(20+s*80)*b*2', amt: '=(0.01+s*0.05)*a*2', seed: '=13+c*13', thin: 1 }] });
+  add('glitch', 'pixel', 'Пикселизация', { params: [P1('a', 'Сетка', 0), P1('b', 'Меньше цветов', 0)], steps: [{ op: 'cells', size: '=0.01+s*0.05', grid: '=a' }, { op: 'poster', n: '=b>0?Math.round(16-b*14):256' }] });
+  add('glitch', 'bars', 'Мозаика-полосы', { params: [P1('a', 'Вытянутость', 50), P1('b', 'Сетка', 0)], steps: [{ op: 'cells', size: '=0.006+s*0.025', ar: '=2+a*12', grid: '=b' }] });
   add('glitch', 'datamosh', 'Датамош', { params: [P1('a', 'Блоки', 40)], steps: [{ op: 'blocks', size: '=0.02+a*0.04', n: '=0.15+s*0.45', amt: '=0.03+s*0.1', seed: 21 }, { op: 'rgbshift', dx: '=s*0.006', dy: 0 }] });
 
   // — Арт —
-  add('art', 'sketch', 'Эскиз карандашом', { steps: [{ op: 'save', as: 'o' }, { op: 'sketch', r: '=2+s*8' }, { op: 'blend', from: 'o', mode: 'normal', k: '=0.75+s*0.15' }] });
-  add('art', 'pencilcolor', 'Цветной карандаш', { steps: [{ op: 'save', as: 'o' }, { op: 'sketch', r: '=2+s*6' }, { op: 'blend', from: 'o', mode: 'multiply', k: 0.85 }, { op: 'sat', k: 0.8 }, { op: 'paper', k: 0.5 }] });
-  add('art', 'cartoon', 'Мультик', { steps: [{ op: 'cartoon', s: '=s' }] });
-  add('art', 'watercolor', 'Акварель', { steps: [{ op: 'kuwahara', r: '=2+s*3' }, { op: 'save', as: 'k' }, { op: 'edges', r: 1, k: 1.5 }, { op: 'invert' }, { op: 'blend', from: 'k', mode: 'multiply', k: 0.6 }, { op: 'sat', k: 1.15 }, { op: 'paper', k: '=0.5+s*0.5' }, { op: 'bc', b: 0.05, c: 0.95 }] });
-  add('art', 'oil', 'Масло', { steps: [{ op: 'kuwahara', r: '=3+s*5' }, { op: 'sat', k: 1.2 }, { op: 'emboss', k: 0.25 }] });
+  add('art', 'sketch', 'Эскиз карандашом', { params: [P1('a', 'Штрих', 50), P1('b', 'Цвет', 0)], steps: [{ op: 'save', as: 'o' }, { op: 'sketch', r: '=(2+s*8)*(0.4+a*1.2)' }, { op: 'blend', from: 'o', mode: 'normal', k: '=(0.75+s*0.15)*(1-b*0.7)' }] });
+  add('art', 'pencilcolor', 'Цветной карандаш', { params: [P1('a', 'Штрих', 50), P1('b', 'Бумага', 50), P1('c', 'Насыщенность', 50)], steps: [{ op: 'save', as: 'o' }, { op: 'sketch', r: '=(2+s*6)*(0.4+a*1.2)' }, { op: 'blend', from: 'o', mode: 'multiply', k: 0.85 }, { op: 'sat', k: '=0.4+c*0.8' }, { op: 'paper', k: '=b' }] });
+  add('art', 'cartoon', 'Мультик', { params: [P1('a', 'Цвета', 50), P1('b', 'Контуры', 50)], steps: [{ op: 'cartoon', lv: '=(8-s*5)*(0.5+a)', th: '=(40-s*20)*(1.5-b)', ed: 0.25 }] });
+  add('art', 'watercolor', 'Акварель', { params: [P1('a', 'Мазок', 50), P1('b', 'Бумага', 50), P1('c', 'Контур', 50)], steps: [{ op: 'kuwahara', r: '=(2+s*3)*(0.4+a*1.2)' }, { op: 'save', as: 'k' }, { op: 'edges', r: 1, k: 1.5 }, { op: 'invert' }, { op: 'blend', from: 'k', mode: 'multiply', k: '=c*1.2' }, { op: 'sat', k: 1.15 }, { op: 'paper', k: '=(0.5+s*0.5)*b*2' }, { op: 'bc', b: 0.05, c: 0.95 }] });
+  add('art', 'oil', 'Масло', { params: [P1('a', 'Мазок', 50), P1('b', 'Рельеф', 50), P1('c', 'Насыщенность', 50)], steps: [{ op: 'kuwahara', r: '=(3+s*5)*(0.4+a*1.2)' }, { op: 'sat', k: '=0.8+c*0.8' }, { op: 'emboss', k: '=b*0.5' }] });
   add('art', 'halftone', 'Полутона', { params: [P1('a', 'Размер точек', 30)], steps: [{ op: 'save', as: 'o' }, { op: 'halftone', size: '=0.006+a*0.02', ang: 45 }, { op: 'blend', from: 'o', mode: 'normal', k: '=s' }] });
-  add('art', 'comic', 'Комикс', { steps: [{ op: 'save', as: 'o' }, { op: 'poster', n: 5 }, { op: 'sat', k: 1.4 }, { op: 'save', as: 'p' }, { op: 'halftone', size: 0.008, ang: 30, color: 1 }, { op: 'blend', from: 'p', mode: 'multiply', k: 0.6 }, { op: 'save', as: 'h' }, { op: 'load', from: 'o' }, { op: 'edges', r: 1.2, k: 3 }, { op: 'invert' }, { op: 'blend', from: 'h', mode: 'multiply', k: 1 }, { op: 'blend', from: 'o', mode: 'normal', k: '=s' }] });
-  add('art', 'posterize', 'Постеризация', { steps: [{ op: 'poster', n: '=2+Math.round((1-s)*6)' }] });
+  add('art', 'comic', 'Комикс', { params: [P1('a', 'Точки', 50), P1('b', 'Контуры', 50), P1('c', 'Цвета', 50)], steps: [{ op: 'save', as: 'o' }, { op: 'poster', n: '=Math.round(3+c*4)' }, { op: 'sat', k: 1.4 }, { op: 'save', as: 'p' }, { op: 'halftone', size: '=0.004+a*0.008', ang: 30, color: 1 }, { op: 'blend', from: 'p', mode: 'multiply', k: 0.6 }, { op: 'save', as: 'h' }, { op: 'load', from: 'o' }, { op: 'edges', r: 1.2, k: '=b*6' }, { op: 'invert' }, { op: 'blend', from: 'h', mode: 'multiply', k: 1 }, { op: 'blend', from: 'o', mode: 'normal', k: '=s' }] });
+  add('art', 'posterize', 'Постеризация', { params: [P1('a', 'Насыщенность', 50), P1('b', 'Сглаживание', 0)], steps: [{ op: 'blur', r: '=b*3' }, { op: 'poster', n: '=2+Math.round((1-s)*6)' }, { op: 'sat', k: '=0.5+a' }] });
   add('art', 'duo', 'Дуотон', { params: [P1('a', 'Пара цветов', 0, 0, DUO.length, true)], steps: [{ op: 'duo', pair: '=a', k: '=s' }] });
   add('art', 'tritone', 'Тритон', { params: [P1('a', 'Палитра', 0, 0, TRI.length - 1, true)], steps: [{ op: 'tri', pal: '=a', k: '=s' }] });
   add('art', 'engrave', 'Гравюра', { params: [P1('a', 'Шаг линий', 30), P1('b', 'Угол', 30, 0, 180)], steps: [{ op: 'engrave', period: '=3+a*5', ang: '=b*100', k: '=s' }] });
-  add('art', 'popart', 'Поп-арт', { pull: [{ as: 'cur', map: 'quad' }], steps: [{ op: 'popcolor', k: '=s' }] });
-  add('art', 'mosaic', 'Мозаика', { params: [P1('a', 'Швы', 30)], steps: [{ op: 'mosaic', size: '=0.015+s*0.04', gap: '=0.08+a*0.2' }] });
-  add('art', 'crystal', 'Кристаллы', { steps: [{ op: 'crystal', size: '=0.012+s*0.045' }] });
-  add('art', 'ascii', 'ASCII', { params: [P1('a', 'Цветные символы', 0)], steps: [{ op: 'ascii', size: '=0.008+s*0.02', color: '=a' }] });
+  add('art', 'popart', 'Поп-арт', { params: [P1('a', 'Палитра', 0, 0, 3, true), P1('b', 'Ступени', 50)], pull: [{ as: 'cur', map: 'quad' }], steps: [{ op: 'popcolor', k: '=s', pal: '=a', lv: '=1+b*4' }] });
+  add('art', 'mosaic', 'Мозаика', { params: [P1('a', 'Швы', 30), P1('b', 'Объём', 100)], steps: [{ op: 'cells', size: '=0.015+s*0.04', gap: '=0.08+a*0.2', bev: '=b' }] });
+  add('art', 'crystal', 'Кристаллы', { params: [P1('a', 'Грани', 25), P1('b', 'Вариант', 0, 0, 9, true)], steps: [{ op: 'cells', kind: 'vor', size: '=0.012+s*0.045', edge: '=a', seed: '=5+b*13' }] });
+  add('art', 'ascii', 'ASCII', { params: [SW('a', 'Цветные символы', false), P1('b', 'Плотность', 50)], steps: [{ op: 'ascii', size: '=(0.008+s*0.02)*(1.5-b)', color: '=a' }] });
 
   // — Зеркало и геометрия —
-  [['mirrorL', 'Зеркало: левое'], ['mirrorR', 'Зеркало: правое'], ['mirrorT', 'Зеркало: верх'], ['mirrorB', 'Зеркало: низ']].forEach(([id, nm]) => add('mirror', id, nm, { mix: true, pull: [{ as: 'cur', map: id }] }));
+  [['mirrorL', 'Зеркало: левое'], ['mirrorR', 'Зеркало: правое'], ['mirrorT', 'Зеркало: верх'], ['mirrorB', 'Зеркало: низ']].forEach(([id, nm]) => add('mirror', id, nm, { mix: true, params: [P1('a', 'Сдвиг', 0)], pull: [{ as: 'cur', map: id, off: '=a*0.5' }] }));
   add('mirror', 'kaleido', 'Калейдоскоп', { mix: true, params: [P1('a', 'Сегменты', 6, 3, 12, true), P1('b', 'Поворот', 0)], pull: [{ as: 'cur', map: 'kaleido', n: '=a', rot: '=b*6.283' }] });
   add('mirror', 'doubleexp', 'Двойная экспозиция', { params: [P1('a', 'Масштаб копии', 40)], pull: [{ as: 'b', map: 'dbl', z: '=1.2+a*0.8' }], steps: [{ op: 'save', as: 'o' }, { op: 'load', from: 'b' }, { op: 'gray' }, { op: 'bc', b: 0.05, c: 1.2 }, { op: 'blend', from: 'o', mode: 'screen', k: '=s*0.9' }] });
   add('mirror', 'echo', 'Эхо', { params: [P1('a', 'Расстояние', 40)], pull: [{ as: 'e1', map: 'zoom', z: '=1+a*0.12' }, { as: 'e2', map: 'zoom', z: '=1+a*0.24' }, { as: 'e3', map: 'zoom', z: '=1+a*0.36' }], steps: [{ op: 'over', from: 'e3', mode: 'lighten', k: '=s*0.35' }, { op: 'over', from: 'e2', mode: 'lighten', k: '=s*0.55' }, { op: 'over', from: 'e1', mode: 'lighten', k: '=s*0.75' }] });
-  add('mirror', 'fisheye', 'Рыбий глаз', { pull: [{ as: 'cur', map: 'fisheye', k: '=s*0.6' }] });
+  add('mirror', 'fisheye', 'Рыбий глаз', { params: [P1('a', 'Центр X', 50, 20, 80), P1('b', 'Центр Y', 50, 20, 80)], pull: [{ as: 'cur', map: 'fisheye', k: '=s*0.6', cx: '=a', cy: '=b' }] });
   add('mirror', 'sphere', 'Сфера', { params: [P1('a', 'Размер', 60)], pull: [{ as: 'cur', map: 'sphere', k: '=s', r: '=0.3+a*0.6' }] });
 
   // — Зима и праздники —
   add('winter', 'snow', 'Снег', { params: [P1('a', 'Плотность', 50), P1('b', 'Размер', 40)], steps: [{ op: 'particles', kind: 'snow', n: '=80+a*900', size: '=0.002+b*0.008', seed: 2, k: '=0.5+s*0.5' }] });
-  add('winter', 'frost', 'Иней по краям', { steps: [{ op: 'frost', k: '=s' }] });
+  add('winter', 'frost', 'Иней по краям', { params: [P1('a', 'Ширина', 50), P1('b', 'Узор', 50)], steps: [{ op: 'frost', k: '=s', w: '=0.4+a*1.2', pat: '=0.5+b' }] });
   add('winter', 'garland', 'Гирлянда-боке', { params: [P1('a', 'Огни', 50), P1('b', 'Размер', 40)], steps: [{ op: 'particles', kind: 'garland', n: '=30+a*60', size: '=0.012+b*0.025', seed: 4, k: '=s' }] });
   add('winter', 'confetti', 'Конфетти', { params: [P1('a', 'Количество', 50), P1('b', 'Размер', 40)], steps: [{ op: 'particles', kind: 'confetti', n: '=60+a*400', size: '=0.004+b*0.01', seed: 6, k: '=0.6+s*0.4' }] });
   add('winter', 'hearts', 'Сердечки-боке', { params: [P1('a', 'Количество', 40), P1('b', 'Размер', 40)], steps: [{ op: 'particles', kind: 'hearts', n: '=12+a*50', size: '=0.015+b*0.035', seed: 8, k: '=0.5+s*0.5' }] });
@@ -715,11 +834,14 @@
   // — Настроение —
   add('mood', 'fog', 'Туман', { params: [P1('a', 'Высота', 50)], low: [{ op: 'blur', r: 18 }], steps: [{ op: 'fog', k: '=s', h: '=a' }] });
   add('mood', 'rain', 'Дождь', { params: [P1('a', 'Интенсивность', 50), P1('b', 'Наклон', 50)], steps: [{ op: 'bc', b: '=-0.06*s', c: '=1-0.1*s' }, { op: 'mat', m: COOL }, { op: 'particles', kind: 'rain', n: '=200+a*1200', size: 0.0012, seed: 12, ang: '=100+(b-0.5)*40', k: '=0.4+s*0.6' }] });
-  add('mood', 'blinds', 'Тень жалюзи', { params: [P1('a', 'Угол', 30, 0, 90), P1('b', 'Ширина полос', 40)], steps: [{ op: 'blinds', ang: '=a*100-20', w: '=0.02+b*0.08', soft: 0.2, k: '=s' }] });
-  add('mood', 'warmvibe', 'Тёплый вайб', { mix: true, low: [{ op: 'blur', r: 10 }], steps: [{ op: 'mat', m: WARM }, { op: 'over', from: 'low', mode: 'soft', k: 0.35 }] });
-  add('mood', 'coldvibe', 'Холодный вайб', { mix: true, low: [{ op: 'blur', r: 10 }], steps: [{ op: 'mat', m: COOL }, { op: 'sat', k: 0.9 }, { op: 'over', from: 'low', mode: 'soft', k: 0.3 }] });
-  add('mood', 'nightneon', 'Ночной неон', { mix: true, low: [{ op: 'thr', t: 0.5, soft: 0.2 }, { op: 'blur', r: 12 }], steps: [{ op: 'tri', pal: 5, k: 0.55 }, { op: 'sat', k: 1.3 }, { op: 'over', from: 'low', mode: 'screen', k: 0.5 }] });
-  add('mood', 'dreamy', 'Мечта', { low: [{ op: 'blur', r: 12 }], steps: [{ op: 'over', from: 'low', mode: 'screen', k: '=s*0.5' }, { op: 'chan', r: [0.06, 1, 1], g: [0.04, 1, 0.98], b: [0.08, 1, 0.98] }, { op: 'sat', k: 0.9 }] });
+  add('mood', 'blinds', 'Тень жалюзи', { params: [P1('a', 'Угол', 30, 0, 90), P1('b', 'Ширина полос', 40), P1('c', 'Мягкость', 20)], steps: [{ op: 'blinds', ang: '=a*100-20', w: '=0.02+b*0.08', soft: '=Math.max(0.02,c)', k: '=s' }] });
+  add('mood', 'warmvibe', 'Тёплый вайб', { mix: true, params: [P1('a', 'Тепло', 50), P1('b', 'Мягкость', 50)], low: [{ op: 'blur', r: 10 }], steps: [{ op: 'mat', m: lerpM(WARM, 'a') }, { op: 'over', from: 'low', mode: 'soft', k: '=b*0.7' }] });
+  add('mood', 'coldvibe', 'Холодный вайб', { mix: true, params: [P1('a', 'Холод', 50), P1('b', 'Мягкость', 50)], low: [{ op: 'blur', r: 10 }], steps: [{ op: 'mat', m: lerpM(COOL, 'a') }, { op: 'sat', k: 0.9 }, { op: 'over', from: 'low', mode: 'soft', k: '=b*0.6' }] });
+  add('mood', 'nightneon', 'Ночной неон', { mix: true, params: [P1('a', 'Палитра', 5, 0, TRI.length - 1, true), P1('b', 'Свечение', 50)], low: [{ op: 'thr', t: 0.5, soft: 0.2 }, { op: 'blur', r: 12 }], steps: [{ op: 'tri', pal: '=a', k: 0.55 }, { op: 'sat', k: 1.3 }, { op: 'over', from: 'low', mode: 'screen', k: '=b' }] });
+  add('mood', 'dreamy', 'Мечта', { params: [P1('a', 'Свечение', 50), P1('b', 'Выцветание', 50)], low: [{ op: 'blur', r: 12 }], steps: [{ op: 'over', from: 'low', mode: 'screen', k: '=s*a' }, { op: 'chan', r: ['=b*0.12', 1, 1], g: ['=b*0.08', 1, 0.98], b: ['=b*0.16', 1, 0.98] }, { op: 'sat', k: 0.9 }] });
+
+  // Фильтр из «Фильтров» как шаг стека (fx:'filter', lut:id): сила — смешение с исходником, у шага — порядок, маска и непрозрачность
+  const FILTER = { id: 'filter', name: 'Фильтр', cat: 'filter', mix: true, params: [], steps: [{ op: 'lut' }] };
 
   /* ===================== выполнение ===================== */
   const fcache = new Map();
@@ -738,11 +860,12 @@
     for (const q of rec.params) { let v = p[q.id]; if (v == null && q.id === 'a' && op.duo != null && rec.id === 'duo') v = op.duo; sc[q.id] = v != null ? v : q.int ? q.def : q.def / 100; }
     return sc;
   }
+  // Запас по краю участка [по x, по y]: шаг может вернуть число (одинаково по осям) или [x, y]
   function margin(op, o) {
     const rec = get(op.fx); if (!rec) return 0;
-    const sc = scope(rec, op); let m = 0;
-    for (const st of rec.steps || []) { const b = BASE[st.op]; if (b && b.m) m += b.m(evStep(st, sc), o); }
-    return m;
+    const sc = scope(rec, op); let mx = 0, my = 0;
+    for (const st of rec.steps || []) { const b = BASE[st.op]; if (b && b.m) { const m = b.m(evStep(st, sc), o); mx += Array.isArray(m) ? m[0] : m; my += Array.isArray(m) ? m[1] : m; } }
+    return [mx, my];
   }
   const pullsCur = (op) => { const rec = get(op.fx); return !!(rec && rec.pull && rec.pull.some((p) => p.as === 'cur')); };
   const lowKeyOf = (op) => JSON.stringify([op.fx, op.s, op.p || null, op.col || null, op.duo]);
@@ -783,29 +906,40 @@
     return out;
   }
   function mkEnv(o, op, sc, ctx, extra) {
-    const env = Object.assign({ o, op, sc, bufs: {}, lumKey: ctx.lowKey ? ctx.lowKey() : '' }, extra);
+    const env = Object.assign({ o, op, sc, bufs: {}, lumKey: ctx.lowKey ? ctx.lowKey() : '', lowBuf: () => ctx.lowBuf(), cache: ctx.cache }, extra);
     env.get = (n) => { const b = env.bufs[n]; if (!b) throw new Error('Нет слоя эффекта «' + n + '»'); return b; };
     // яркость общей копии кадра в точке (доли) — чтобы искры стояли в одних и тех же местах на всех тайлах
     env.lumAt = (u, v) => { const lb = ctx.lowBuf(), x = Math.min(lb.w - 1, Math.max(0, Math.floor(u * lb.w))), y = Math.min(lb.h - 1, Math.max(0, Math.floor(v * lb.h))); return lum(lb.d, (y * lb.w + x) * 4) / 255; };
     return env;
   }
+  // Вес шага в итоговой картинке: сила (у смешиваемых — доля, у остальных — проявление на 0..FADE) × непрозрачность.
+  // Инструменты, которые лишь используют рецепт (мозаика-цензура, op.tool), — без проявления: их «Крупность» — только размер.
+  function weight(rec, op) {
+    const s = Math.max(0, op.s == null ? 0.6 : op.s), o = op.opacity == null ? 1 : Math.max(0, Math.min(1, op.opacity));
+    return (rec.mix ? Math.min(1, s) : op.tool ? 1 : Math.min(1, s / FADE)) * o;
+  }
   // c — участок (canvas) с запасом по краю или null, если эффект сам берёт пиксели (pull 'cur').
   // o — положение участка в кадре; ctx — доступ к конвейеру (см. render.js effectCtx).
   function apply(c, op, o, ctx) {
     const rec = get(op.fx); if (!rec) return c;
-    const sc = scope(rec, op), w = c ? c.width : ctx.w, h = c ? c.height : ctx.h;
-    const needInput = !!(c || rec.mix || op.mask && ((op.mask.strokes && op.mask.strokes.length) || (op.mask.polys && op.mask.polys.length)));
-    const inp = needInput ? Buf.of(c || ctx.input()) : null;
+    const wt = weight(rec, op);
+    if (wt <= 0) return c || U.clone(ctx.input()); // сила 0 или непрозрачность 0 — фото без изменений
+    const sc = scope(rec, op), w = c ? c.width : ctx.w, h = c ? c.height : ctx.h, mk = ctx.mask && ctx.mask();
+    const inp = c || wt < 1 || mk ? Buf.of(c || ctx.input()) : null;
     const env = mkEnv(o, op, sc, ctx, { person: () => ctx.person() });
-    if (rec.low) env.bufs.low = lowLayer(rec, op, sc, o, w, h, ctx);
+    if (rec.low && (!rec.lowOn || ev(rec.lowOn, sc))) env.bufs.low = lowLayer(rec, op, sc, o, w, h, ctx);
     let B = null;
     for (const p of rec.pull || []) { const b = pull(p, sc, o, w, h, ctx); if (p.as === 'cur') B = b; else env.bufs[p.as] = b; }
     if (!B) B = Buf.copy(inp);
     for (const st of rec.steps || []) B = BASE[st.op].f(B, evStep(st, sc), env);
-    if (rec.mix && sc.s < 1) blendInto(B, inp, 'normal', 1 - sc.s);
-    // маска-кисть: «только здесь» / «стереть эффект»
-    const mk = ctx.mask && ctx.mask();
-    if (mk) { const only = op.mask.mode !== 'erase'; for (let i = 0, j = 0; i < B.d.length; i += 4, j++) { const m = only ? 1 - mk[j] / 255 : mk[j] / 255; if (m) for (let k = 0; k < 3; k++) B.d[i + k] += (inp.d[i + k] - B.d[i + k]) * m; } }
+    // смешивание с исходником: вес шага × маска-кисть (по мазкам, см. render.js effMask: 255 — эффект есть, 0 — исходник)
+    if (inp && (wt < 1 || mk)) {
+      const d = B.d, s0 = inp.d;
+      for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+        const m = mk ? mk[j] / 255 * wt : wt; if (m >= 1) continue;
+        for (let k = 0; k < 3; k++) d[i + k] = s0[i + k] + (d[i + k] - s0[i + k]) * m;
+      }
+    }
     for (let i = 3; i < B.d.length; i += 4) B.d[i] = inp ? inp.d[i] : 255;
     return Buf.canvas(B);
   }
@@ -817,7 +951,20 @@
       region: () => ({ buf: whole, x: 0, y: 0, f: 1 }), person: () => (pm ? pm(c.width, c.height) : null), personLow: (w, h) => (pm ? pm(w, h) : null), mask: null };
     return apply(c, op, o, ctx);
   }
-  // размер «слоя» low (для render.js)
-  const get = (id) => L.find((e) => e.id === id);
-  PX.effects = { list: L, CATS, DUO, TRI, LOW, get, margin, pullsCur, apply, runSimple, BASE, MAPS };
+  const get = (id) => L.find((e) => e.id === id) || (id === FILTER.id ? FILTER : undefined);
+  // Что нужно шагу сверх фото: 'person' — маска человека (у рецепта или у включённого переключателя)
+  function needs(op) {
+    const rec = op && get(op.fx); if (!rec) return null; if (rec.needs) return rec.needs;
+    const sc = scope(rec, op); for (const q of rec.params) if (q.needs && sc[q.id] > 0.5) return q.needs;
+    return null;
+  }
+  // Шрифт надписи шага (из fonts.json) — чтобы экспорт дождался его загрузки
+  const fontOf = (op) => (op && op.type === 'effect' && op.enabled !== false && get(op.fx) && (get(op.fx).steps || []).some((st) => st.op === 'label') ? LABEL_FONT : null);
+  // Название шага стека: у фильтра — имя фильтра
+  function title(op) {
+    const rec = op && get(op.fx); if (!rec) return op ? op.fx : '';
+    if (rec === FILTER) { const f = window.PXFilters && PXFilters.get(op.lut); return 'Фильтр «' + (f ? f.name : '?') + '»'; }
+    return rec.name;
+  }
+  PX.effects = { list: L, CATS, DUO, TRI, LOW, FADE, FILTER, get, needs, fontOf, title, weight, margin, pullsCur, apply, runSimple, BASE, MAPS, onFont: null };
 })();

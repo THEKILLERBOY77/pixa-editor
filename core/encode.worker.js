@@ -1,6 +1,6 @@
 // Воркер кодирования: принимает полосы строк RGBA и потоково собирает JPEG или PNG.
 // Сообщения: {cmd:'init', format, width, height, quality, alpha, exif} → {cmd:'rows', rgba(ArrayBuffer), n} … → {cmd:'end'}
-importScripts('../vendor/jpeg-stream/jpeg-stream.js', 'png-stream.js');
+importScripts('../vendor/jpeg-stream/jpeg-stream.js?v=' + self.name, 'png-stream.js?v=' + self.name); // имя воркера — версия, см. U.worker
 let enc = null, fmt = null, parts = [];
 self.onmessage = async (e) => {
   const m = e.data;

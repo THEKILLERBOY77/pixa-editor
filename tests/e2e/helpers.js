@@ -1,6 +1,17 @@
 // Общие помощники для e2e-тестов: тестовые JPEG (в т.ч. 48 Мп и с EXIF), эмуляция лимитов iOS, ошибки консоли.
 const fs = require('fs'), path = require('path');
 const jpeg = require('jpeg-js');
+const os = require('os'), { test: base, expect } = require('@playwright/test');
+
+// Окна идут одновременно, а сохранение 48 Мп занимает больше гигабайта: тест ждёт, пока освободится память
+// (не дольше минуты), и первые окна открываются не разом.
+const test = base.extend({
+  room: [async ({}, use, info) => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    if (info.config.workers > 1) { await wait(info.parallelIndex * 1500); for (let i = 0; i < 60 && os.freemem() < 1.3e9; i++) await wait(1000); }
+    await use();
+  }, { auto: true, timeout: 90_000 }],
+});
 const FIX = path.resolve(__dirname, '..', 'fixtures');
 
 // Градиент + цветные метки по углам, чтобы проверять ориентацию и кадрирование.
@@ -92,4 +103,32 @@ async function saveAndGetSize(page) {
   return [+m[1], +m[2]];
 }
 
-module.exports = { makeJpeg, withOrientation, fixture, watchErrors, openPhoto, saveAndGetSize, IOS_LIMITS, tool };
+// Экспорт выглядит как превью: последний сохранённый файл (уменьшенный декодером) сравнивается с картинкой на экране (#view)
+// того же размера, по блокам 1/64 кадра (потерянная на одном тайле правка видна в своём блоке, а не тонет в среднем).
+// Разница — средняя по каналам, 0–255; vsOriginal — разница с исходным фото (правки действительно попали в файл).
+async function likePreview(page) {
+  return page.evaluate(async () => {
+    const E = PXApp.E, r = E.lastExport, v = document.querySelector('#view'), W = 400, H = Math.round((W * r.height) / r.width), B = 8;
+    const px = (src) => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, W, H); return x.getImageData(0, 0, W, H).data; };
+    const dec = async (blob) => { const b = await createImageBitmap(blob, { resizeWidth: W, resizeHeight: H, resizeQuality: 'high' }); const d = px(b); if (b.close) b.close(); return d; };
+    const cmp = (a, b) => {
+      const sum = new Float64Array(B * B), cnt = new Float64Array(B * B); let s = 0;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4, d = (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2])) / 3, k = Math.min(B - 1, ((y * B) / H) | 0) * B + Math.min(B - 1, ((x * B) / W) | 0); s += d; sum[k] += d; cnt[k]++; }
+      let worst = 0; for (let k = 0; k < B * B; k++) worst = Math.max(worst, sum[k] / cnt[k]);
+      return { mean: +(s / (W * H)).toFixed(2), worst: +worst.toFixed(2) };
+    };
+    const ex = await dec(r.blob), o = cmp(px(v), ex);
+    if (r.width === E.src.w && r.height === E.src.h) o.vsOriginal = cmp(await dec(E.srcBlob), ex).mean;
+    return o;
+  });
+}
+// Проверка «экспорт = превью» для e2e: worst — допустимая разница в худшем блоке; changed — правки заметны (разница с исходником больше)
+async function expectLikePreview(page, worst, changed = 0) {
+  const r = await likePreview(page);
+  test.info().annotations.push({ type: 'export-vs-preview', description: JSON.stringify(r) });
+  expect(r.worst, 'экспорт не совпадает с превью ' + JSON.stringify(r)).toBeLessThan(worst);
+  if (changed && r.vsOriginal != null) expect(r.vsOriginal, 'правок не видно в файле ' + JSON.stringify(r)).toBeGreaterThan(changed);
+  return r;
+}
+
+module.exports = { test, expect, makeJpeg, withOrientation, fixture, watchErrors, openPhoto, saveAndGetSize, IOS_LIMITS, tool, likePreview, expectLikePreview };

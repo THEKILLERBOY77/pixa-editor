@@ -1,12 +1,11 @@
-// Прогоняет встроенный набор tests.js (index.html?test) внутри WebKit.
-// С переменной окружения PIXA_MODELS=1 проверяются и нейросети MediaPipe (нужен интернет), PIXA_ONLY=текст — только тесты с этим текстом в названии.
-const { test, expect } = require('@playwright/test');
+// Прогоняет встроенный набор tests.js (index.html?test) внутри WebKit — частями (&part=1/6), чтобы они шли одновременно.
+// С переменной окружения PIXA_MODELS=1 проверяются и нейросети MediaPipe (они лежат в vendor/, интернет не нужен), PIXA_ONLY=текст — только тесты с этим текстом в названии.
+const { test, expect } = require('./helpers');
+const models = !!process.env.PIXA_MODELS, only = process.env.PIXA_ONLY, N = only ? 1 : 6;
 
-test('встроенные тесты ?test проходят в WebKit', async ({ page }) => {
+for (let k = 1; k <= N; k++) test(`встроенные тесты ?test проходят в WebKit: часть ${k} из ${N}`, async ({ page }) => {
   test.setTimeout(620_000);
-  const models = !!process.env.PIXA_MODELS;
-  const only = process.env.PIXA_ONLY; // один тест по части названия
-  await page.goto('index.html?nosw&test' + (models ? '&models' : '') + (only ? '&only=' + encodeURIComponent(only) : ''));
+  await page.goto(`index.html?nosw&test&part=${k}/${N}` + (models ? '&models' : '') + (only ? '&only=' + encodeURIComponent(only) : ''));
   try { await page.waitForFunction(() => window.__TEST__, null, { timeout: 600_000, polling: 500 }); }
   catch (e) {
     const st = await page.evaluate(() => ({ cur: window.__TCUR, done: (window.__TRES || []).map((x) => (x.ok ? 'ok ' : 'FAIL ') + x.name + (x.ok ? '' : ': ' + x.err)) }));
@@ -15,7 +14,7 @@ test('встроенные тесты ?test проходят в WebKit', async (
   const r = await page.evaluate(() => window.__TEST__);
   const fails = r.results.filter((x) => !x.ok).map((x) => `${x.name}: ${x.err}`);
   test.info().annotations.push({ type: 'builtin', description: `${r.passed}/${r.results.length}` });
-  console.log(`Встроенные тесты: ${r.passed}/${r.results.length}`); console.log(r.results.filter((x) => x.ms > 3000).map((x) => x.ms + " мс  " + x.name).join("\n"));
+  console.log(`Встроенные тесты, часть ${k}: ${r.passed}/${r.results.length}`);
   expect(fails, fails.join('\n')).toEqual([]);
-  if (!only) expect(r.passed).toBeGreaterThanOrEqual(models ? 99 : 95);
+  expect(r.passed, 'в части слишком мало тестов — часть набора не запустилась').toBeGreaterThanOrEqual(only ? 1 : 30);
 });

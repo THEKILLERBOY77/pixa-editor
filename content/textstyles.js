@@ -1,4 +1,4 @@
-// Шаблоны текста: стиль (поля как в слое текста) + образец надписи. Все шрифты — с кириллицей (fonts/).
+// Шаблоны текста: стиль (поля как в слое текста) + образец надписи. Все шрифты — с кириллицей (vendor/fonts/).
 (function (root) {
   'use strict';
   const C = (color) => ({ type: 'color', color });
@@ -49,8 +49,8 @@
     ['head', 'Кино', 'kelly-slab', { fill: C('#ffe066'), shadow: SH('#000000', 0.04, 0.05, 0.05, 0.9) }],
     ['head', 'ГОРОД', 'jost', { bold: true, fill: T('concrete'), shadow: SH('#000000', 0.08, 0, 0.04, 0.7) }],
     ['head', 'ФИНАЛ', 'ruslan-display', { fill: C('#ffffff'), depth: D3('#c92a2a', 0.1, 180) }],
-    ['head', 'ЗВУК', 'train-one', { fill: C('#ffffff'), glow: GL('#4dabf7', 0.22) }],
-    ['head', 'АРТ', 'rampart-one', { fill: G(['#ffadad', '#ffd6a5', '#caffbf', '#9bf6ff', '#bdb2ff'], 90) }],
+    ['head', 'ЗВУК', 'poiret-one', { bold: true, fill: C('#ffffff'), glow: GL('#4dabf7', 0.22) }],
+    ['head', 'АРТ', 'rubik-iso', { fill: G(['#ffadad', '#ffd6a5', '#caffbf', '#9bf6ff', '#bdb2ff'], 90) }],
     ['head', 'МЕНЮ', 'podkova', { bold: true, fill: C('#2b2b2b'), plate: PL('#f8f0e3', 1, 0.2, 0.3), spacing: 0.12 }],
     ['head', 'ЛЕГЕНДА', 'cormorant-garamond', { bold: true, fill: T('marbleG'), spacing: 0.1, stroke: S('#ffffff', 0.02) }],
     // ===== Подписи =====
@@ -67,7 +67,7 @@
     ['cap', 'там, где море', 'alice', { fill: C('#e7f5ff'), shadow: SH('#1c7ed6', 0.2, 0, 0, 0.8) }],
     ['cap', 'вкусно!', 'amatic-sc', { bold: true, fill: C('#ffffff'), stroke: S('#e8590c', 0.1) }],
     ['cap', 'шаг за шагом', 'golos-text', { fill: C('#ffffff'), spacing: 0.08, tcase: 'upper' }],
-    ['cap', 'зачёркнуто', 'ubuntu', { fill: C('#ffffff'), strike: true }],
+    ['cap', 'зачёркнуто', 'onest', { fill: C('#ffffff'), strike: true }],
     ['cap', 'по дуге', 'fira-sans', { bold: true, fill: C('#ffffff'), arc: 0.4, shadow: SH() }],
     ['cap', 'ТЕКСТ', 'roboto-mono', { bold: true, fill: C('#ffffff'), vertical: true, plate: PL('#000000', 0.5, 0.3, 0.25) }],
     ['cap', 'в пути', 'pt-sans', { italic: true, fill: C('#ffffff'), plate: PL('#2b8a3e', 0.85, 0.5, 0.3) }],
@@ -120,9 +120,9 @@
     ['label', 'БЕСТСЕЛЛЕР', 'pt-sans', { bold: true, fill: C('#ffffff'), plate: PL('#2b8a3e', 1, 0, 0.2), spacing: 0.1 }],
     ['label', 'ВНИМАНИЕ', 'roboto-mono', { bold: true, fill: C('#000000'), plate: PL('#ffd43b', 1, 0, 0.22), stroke2: null }],
     ['label', 'ура', 'amatic-sc', { bold: true, fill: C('#ffffff'), plate: PL('#ff922b', 1, 0.5, 0.35) }],
-    ['label', 'ПИКСЕЛЬ', 'pixelify-sans', { bold: true, fill: C('#ffffff'), plate: PL('#5f3dc4', 1, 0, 0.2) }],
+    ['label', 'ПИКСЕЛЬ', 'handjet', { bold: true, fill: C('#ffffff'), plate: PL('#5f3dc4', 1, 0, 0.2) }],
     ['label', 'GAME', 'tiny5', { fill: C('#ffd43b'), stroke: S('#000000', 0.08), depth: D3('#000000', 0.08) }],
-    ['label', 'топ', 'stick', { fill: C('#ffffff'), stroke: S('#000000', 0.1), stroke2: S('#ffd43b', 0.1) }],
+    ['label', 'топ', 'underdog', { fill: C('#ffffff'), stroke: S('#000000', 0.1), stroke2: S('#ffd43b', 0.1) }],
     ['label', 'ДА', 'seymour-one', { fill: C('#ffffff'), plate: PL('#51cf66', 1, 0.5, 0.3) }],
     ['label', 'НЕТ', 'seymour-one', { fill: C('#ffffff'), plate: PL('#fa5252', 1, 0.5, 0.3) }],
   ];

@@ -1,6 +1,7 @@
 // Картинки слоёв и всё, что нужно новым слоям и «Фону» (этап 6):
 //   PXAssets — наложенные фото, маски вырезки и фото для фона. В документе хранится только id,
-//              сами файлы — в проекте (IndexedDB). Фото приводятся к ≤ 4096 px, для превью — копия ≤ 2048.
+//              сами файлы — в проекте (IndexedDB). Фото хранятся как есть; для превью — копия ≤ 2048,
+//              на экспорте — полный размер (до предела холста iOS).
 //   PXMask   — уточнение края маски (сдвиг, растушёвка), тень и обводка объекта. Всё считается в пространстве
 //              исходника в разрешении маски, поэтому на тайлах экспорта нет швов.
 //   PXBg     — пресеты градиентов и ≥ 30 процедурных фонов-текстур.
@@ -11,7 +12,7 @@
   const U = PX.U;
 
   /* ============================ PXAssets ============================ */
-  const PREV = 2048, MAXFULL = 4096;
+  const PREV = 2048, MAXFULL = 16e6; // MAXFULL — площадь полной копии наложенного фото на экспорте (холст iOS ≤ 16.7 Мп)
   const store = new Map(); // id → { id, kind: 'photo'|'mask', blob, w, h, prev, full }
   let seq = 0;
   const newId = (p) => `${p}${Date.now().toString(36)}${(seq++).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -29,13 +30,10 @@
     x.imageSmoothingQuality = 'high'; x.drawImage(im, 0, 0, c.width, c.height); return c;
   }
   const Assets = {
-    // Фото из галереи: прозрачность сохраняется (PNG), иначе JPEG; ≤ 4096 px по длинной стороне
+    // Фото из галереи хранится как есть, без пережатия и уменьшения (прозрачность — тоже); для превью — копия ≤ 2048
     async addPhoto(blob) {
-      const im = await decodeBlob(blob), [w, h] = dims(im), alpha = /png|webp|gif/.test(blob.type || '');
-      let b = blob, W = w, H = h;
-      if (Math.max(w, h) > MAXFULL) { const c = scaled(im, w, h, MAXFULL); W = c.width; H = c.height; b = await toBlob(c, alpha ? 'image/png' : 'image/jpeg', 0.92); c.width = c.height = 0; }
-      const prev = scaled(im, w, h, PREV); close(im);
-      const id = newId('A'); store.set(id, { id, kind: 'photo', blob: b, w: W, h: H, prev, full: null }); return id;
+      const im = await decodeBlob(blob), [w, h] = dims(im), prev = scaled(im, w, h, PREV); close(im);
+      const id = newId('A'); store.set(id, { id, kind: 'photo', blob, w, h, prev, full: null }); return id;
     },
     // Маска (альфа холста) — хранится целиком, она и так не больше прокси
     async addMask(canvas) {
@@ -46,8 +44,16 @@
     has: (id) => store.has(id),
     // картинка для рисования: при экспорте — полная (если подготовлена), иначе превью
     img(id, full) { const a = store.get(id); if (!a) return null; return (full && a.full) || a.prev; },
+    // на экспорте — в полном размере, но не больше предела холста iOS (MAXFULL px², сторона ≤ 8192)
     async prepareFull(ids) {
-      for (const id of ids) { const a = store.get(id); if (a && a.kind === 'photo' && !a.full && Math.max(a.w, a.h) > PREV) a.full = await decodeBlob(a.blob); }
+      for (const id of ids) {
+        const a = store.get(id); if (!a || a.kind !== 'photo' || a.full || Math.max(a.w, a.h) <= PREV) continue;
+        const k = Math.min(1, Math.sqrt(MAXFULL / (a.w * a.h)), 8192 / Math.max(a.w, a.h));
+        if (k >= 1) { a.full = await decodeBlob(a.blob); continue; }
+        const W = Math.max(1, Math.round(a.w * k)), H = Math.max(1, Math.round(a.h * k));
+        try { a.full = await createImageBitmap(a.blob, { resizeWidth: W, resizeHeight: H, resizeQuality: 'high', imageOrientation: 'from-image' }); if (a.full.width !== W || a.full.height !== H) throw new Error('размер'); }
+        catch (e) { close(a.full); const im = await decodeBlob(a.blob); a.full = scaled(im, a.w, a.h, Math.max(W, H)); close(im); }
+      }
     },
     releaseFull() { for (const a of store.values()) if (a.full) { close(a.full); a.full = null; } },
     clear() { this.releaseFull(); store.clear(); Mask.clear(); },
@@ -85,8 +91,16 @@
     for (let i = 0; i < a.length; i++) { d[i * 4] = rgb[0]; d[i * 4 + 1] = rgb[1]; d[i * 4 + 2] = rgb[2]; d[i * 4 + 3] = U.clamp(a[i], 0, 1) * 255; }
     x.putImageData(id, 0, 0); return c;
   }
-  const mcache = new Map();
-  function cached(key, fn) { if (mcache.has(key)) return mcache.get(key); const v = fn(); mcache.set(key, v); if (mcache.size > 24) mcache.delete(mcache.keys().next().value); return v; }
+  // Кэш производных масок: до 24 штук и не больше ~150 МБ пикселей (ползунки края на маске 2560×1920 иначе
+  // набирали бы сотни мегабайт)
+  const mcache = new Map(); let mbytes = 0;
+  const bytesOf = (v) => (!v ? 0 : v.width ? v.width * v.height * 4 : bytesOf(v.F) + bytesOf(v.B));
+  function cached(key, fn) {
+    if (mcache.has(key)) { const v = mcache.get(key); mcache.delete(key); mcache.set(key, v); return v; }
+    const v = fn(); mcache.set(key, v); mbytes += bytesOf(v);
+    for (const [k, x] of mcache) { if (mcache.size <= 1 || (mcache.size <= 24 && mbytes <= 150e6)) break; mcache.delete(k); mbytes -= bytesOf(x); }
+    return v;
+  }
   // Сдвиг края (shift < 0 — внутрь, > 0 — наружу) и растушёвка; величины — доли длинной стороны маски
   function refineA(a, w, h, shift, feather) {
     const L = Math.max(w, h);
@@ -98,8 +112,27 @@
     if (feather) a = boxF(a, w, h, Math.max(1, feather * L / 1.7));
     return a;
   }
+  // Цвет объекта (F) и фона (B) у края маски: среднее уверенно-внутренних / уверенно-внешних пикселей прокси рядом
+  // (смешанные пиксели края не берутся). В ½ разрешения маски; альфа 255 — цвет есть, 0 — рядом не нашлось.
+  function edgeFields(key, mask, src) {
+    return cached(`e|${key}`, () => {
+      const k = Math.max(mask.width, mask.height) > 1400 ? 0.5 : 1, w = Math.max(1, Math.round(mask.width * k)), h = Math.max(1, Math.round(mask.height * k)), N = w * h;
+      const get = (im) => { const c = U.canvas(w, h), x = U.ctx(c); x.imageSmoothingQuality = 'high'; x.drawImage(im, 0, 0, w, h); const d = x.getImageData(0, 0, w, h).data; c.width = c.height = 0; return d; };
+      const md = get(mask), sd = get(src), e = new Float32Array(N);
+      for (let i = 0; i < N; i++) { const v = md[i * 4 + 3]; if (v > 4 && v < 251) e[i] = 1; }
+      const near = U.boxBlur(e, w, h, 1, 1, 1), out = [];
+      for (const inside of [true, false]) {
+        const s = new Float32Array(N * 4);
+        for (let i = 0; i < N; i++) { const v = md[i * 4 + 3]; if (near[i] > 0 || (inside ? v < 251 : v > 4)) continue; s[i * 4] = sd[i * 4]; s[i * 4 + 1] = sd[i * 4 + 1]; s[i * 4 + 2] = sd[i * 4 + 2]; s[i * 4 + 3] = 1; }
+        const b = U.boxBlur(s, w, h, 3, 4, 4), c = U.canvas(w, h), x = c.getContext('2d'), id = x.createImageData(w, h), d = id.data;
+        for (let i = 0; i < N; i++) { const q = b[i * 4 + 3]; if (q < 0.03) continue; d[i * 4] = b[i * 4] / q; d[i * 4 + 1] = b[i * 4 + 1] / q; d[i * 4 + 2] = b[i * 4 + 2] / q; d[i * 4 + 3] = 255; }
+        x.putImageData(id, 0, 0); out.push(c);
+      }
+      return { F: out[0], B: out[1] };
+    });
+  }
   const Mask = {
-    clear: () => mcache.clear(),
+    clear: () => { mcache.clear(); mbytes = 0; },
     // id маски (или холст) с уточнением края → холст той же величины
     refined(key, canvas, shift = 0, feather = 0) {
       if (!shift && !feather) return canvas;
@@ -147,11 +180,36 @@
           }
         }
       }
-      // закрыть мелкие дырки и сгладить край (радиус ~0.3% стороны)
+      // закрыть мелкие дырки (радиус ~0.3% стороны): расширить и сузить на одну и ту же величину (порог 0.3 и 0.7 —
+      // симметрично), край остаётся на месте; затем сгладить край на ±1 px по его центру — без кольца старого фона
       const r = Math.max(1, Math.round(Math.max(w, h) * 0.003)), f = new Float32Array(N); for (let i = 0; i < N; i++) f[i] = out[i] / 255;
-      const b = boxF(f, w, h, r); for (let i = 0; i < N; i++) out[i] = b[i] > 0.3 ? 255 : 0;
-      const b2 = boxF(Float32Array.from(out, (v) => v / 255), w, h, r); for (let i = 0; i < N; i++) out[i] = b2[i] > 0.7 ? 255 : U.clamp((b2[i] - 0.3) / 0.4, 0, 1) * 255;
+      const b = boxF(f, w, h, r); for (let i = 0; i < N; i++) f[i] = b[i] > 0.3 ? 1 : 0;
+      const b2 = boxF(f, w, h, r); for (let i = 0; i < N; i++) f[i] = b2[i] > 0.7 ? 1 : 0;
+      const a = U.boxBlur(f, w, h, 1, 1, 1); for (let i = 0; i < N; i++) out[i] = Math.round(a[i] * 255);
       return out;
+    },
+    // Резкий край вырезки на экспорте. Маска хранится в разрешении прокси; когда участок крупнее (sc — px участка
+    // на px маски, > 1.25), в полосе её мягкого края доля объекта считается заново по цвету самого пикселя:
+    // где он между цветом объекта (F) и фона (B) рядом. Поля F/B — из прокси, точечно: на тайлах нет швов.
+    // mt — маска в участке (меняется), img — пиксели участка, put(картинка в пространстве маски) → холст участка.
+    sharpen(mt, img, key, mask, src, sc, put) {
+      if (!key || !src || !src.proxy || !(sc > 1.25)) return mt;
+      const w = mt.width, h = mt.height, mx = U.ctx(mt), md = mx.getImageData(0, 0, w, h), a = md.data;
+      let x0 = w, y0 = h, x1 = -1, y1 = -1;
+      for (let y = 0; y < h; y++) for (let x = 0, i = y * w * 4 + 3; x < w; x++, i += 4) { const v = a[i]; if (v > 0 && v < 255) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
+      if (x1 < 0) return mt;
+      const f = edgeFields(`${key}|${src.id}`, mask, src.proxy), Fc = put(f.F), Bc = put(f.B), bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      const I = U.ctx(img).getImageData(x0, y0, bw, bh).data, F = U.ctx(Fc).getImageData(x0, y0, bw, bh).data, B = U.ctx(Bc).getImageData(x0, y0, bw, bh).data;
+      Fc.width = Fc.height = Bc.width = Bc.height = 0;
+      for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++) {
+        const i = (y * bw + x) * 4, o = ((y0 + y) * w + x0 + x) * 4 + 3, v = a[o];
+        if (v === 0 || v === 255 || F[i + 3] < 128 || B[i + 3] < 128 || I[i + 3] < 128) continue;
+        const dr = F[i] - B[i], dg = F[i + 1] - B[i + 1], db = F[i + 2] - B[i + 2], dd = dr * dr + dg * dg + db * db; if (dd < 225) continue;
+        const ir = I[i] - B[i], ig = I[i + 1] - B[i + 1], ib = I[i + 2] - B[i + 2], t = (ir * dr + ig * dg + ib * db) / dd, dl = Math.sqrt(dd);
+        const er = ir - t * dr, eg = ig - t * dg, eb = ib - t * db; if (er * er + eg * eg + eb * eb > (0.45 * dl + 12) ** 2) continue; // цвет не из этой пары — оставить как было
+        const k = U.smooth(15, 45, dl); a[o] = Math.round(v + (U.smooth(0.15, 0.85, t) * 255 - v) * k);
+      }
+      mx.putImageData(md, 0, 0); return mt;
     },
     area(canvas) { const d = U.ctx(canvas).getImageData(0, 0, canvas.width, canvas.height).data; let s = 0; for (let i = 3; i < d.length; i += 4) s += d[i]; return s / 255 / (canvas.width * canvas.height); },
   };
@@ -166,58 +224,76 @@
     ['Изумруд', ['#11998e', '#38ef7d'], 135], ['Фламинго', ['#ff758c', '#ff7eb3'], 135], ['Космос', ['#1d2671', '#c33764'], 135], ['Песок', ['#e6dada', '#c9b7a5'], 160],
     ['Облако', ['#ffffff', '#dfe9f3'], 180], ['Неон', ['#f72585', '#4cc9f0'], 120], ['Хвоя', ['#134e5e', '#71b280'], 150], ['Радуга', ['#ff6a88', '#ffd56a', '#6affb1', '#6ac8ff'], 120],
   ];
-  // простой шум для текстур
-  function noiseField(w, h, cell, rnd) {
-    const gw = Math.ceil(w / cell) + 2, gh = Math.ceil(h / cell) + 2, g = new Float32Array(gw * gh); for (let i = 0; i < g.length; i++) g[i] = rnd();
-    const o = new Float32Array(w * h);
-    for (let y = 0; y < h; y++) { const fy = y / cell, iy = fy | 0, ty = fy - iy, sy = ty * ty * (3 - 2 * ty);
-      for (let x = 0; x < w; x++) { const fx = x / cell, ix = fx | 0, tx = fx - ix, sx = tx * tx * (3 - 2 * tx), i = iy * gw + ix;
-        const a = g[i] + (g[i + 1] - g[i]) * sx, b = g[i + gw] + (g[i + gw + 1] - g[i + gw]) * sx; o[y * w + x] = a + (b - a) * sy; } }
+  // Размер эталона: кадр той же пропорции с длинной стороной 2048 px
+  const refSize = (fw, fh) => { const a = fw / fh; return a >= 1 ? [2048, Math.max(1, Math.round(2048 / a))] : [Math.max(1, Math.round(2048 * a)), 2048]; };
+  // Шум «значение на решётке», oct октав, участок (ox, oy, w×h) кадра; k — px кадра на 1 px эталона rw×rh, cell — клетка
+  // первой октавы в px эталона. Узлы решётки берутся сразу для всего эталона от одного генератора, поэтому тайл экспорта
+  // совпадает с тем же местом целой картинки и превью, а рисунок не зависит от разрешения.
+  function fbmRect(ox, oy, w, h, k, cell, oct, rnd, rw, rh) {
+    const o = new Float32Array(w * h), ix = new Int32Array(w), sx = new Float32Array(w); let amp = 0.5, tot = 0;
+    for (let n = 0; n < oct; n++) {
+      const cr = Math.max(1, cell / 2 ** n), c = Math.max(1, cell * k / 2 ** n), gw = Math.ceil(rw / cr) + 2, gh = Math.ceil(rh / cr) + 2, g = new Float32Array(gw * gh);
+      for (let i = 0; i < g.length; i++) g[i] = rnd();
+      for (let x = 0; x < w; x++) { const f = (ox + x) / c, i = Math.min(gw - 2, Math.floor(f)), t = f - i; ix[x] = i; sx[x] = t * t * (3 - 2 * t); }
+      for (let y = 0; y < h; y++) {
+        const f = (oy + y) / c, iy = Math.min(gh - 2, Math.floor(f)), t = f - iy, sy = t * t * (3 - 2 * t), row = iy * gw;
+        for (let x = 0, q = y * w; x < w; x++, q++) { const i = row + ix[x], s = sx[x], a = g[i] + (g[i + 1] - g[i]) * s, b = g[i + gw] + (g[i + gw + 1] - g[i + gw]) * s; o[q] += (a + (b - a) * sy) * amp; }
+      }
+      tot += amp; amp *= 0.5;
+    }
+    for (let i = 0; i < o.length; i++) o[i] /= tot;
     return o;
   }
-  function fbm(w, h, cell, oct, rnd) { const o = new Float32Array(w * h); let amp = 0.5, tot = 0; for (let k = 0; k < oct; k++) { const n = noiseField(w, h, Math.max(1, cell / 2 ** k), rnd); for (let i = 0; i < o.length; i++) o[i] += n[i] * amp; tot += amp; amp *= 0.5; } for (let i = 0; i < o.length; i++) o[i] /= tot; return o; }
   const hex = (s) => U.hex2rgb(s);
-  const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-  // Пиксельная текстура: f(значение шума, x, y) → rgb
-  function pixTex(base, paint) {
-    return (c, rnd) => { const w = c.width, h = c.height, x = c.getContext('2d'), id = x.createImageData(w, h), d = id.data, f = base(w, h, rnd);
-      for (let i = 0; i < w * h; i++) { const p = paint(f, i, i % w, (i / w) | 0, w, h); d[i * 4] = p[0]; d[i * 4 + 1] = p[1]; d[i * 4 + 2] = p[2]; d[i * 4 + 3] = 255; }
-      x.putImageData(id, 0, 0); };
+  // цвет a→b (t 0..1) прямо в RGBA-буфер
+  const put = (d, o, a, b, t) => { d[o] = a[0] + (b[0] - a[0]) * t; d[o + 1] = a[1] + (b[1] - a[1]) * t; d[o + 2] = a[2] + (b[2] - a[2]) * t; d[o + 3] = 255; };
+  // Генератор текстуры рисует участок (ox, oy, w×h) кадра fw×fh в холст участка x (без трансформации).
+  // Пиксельная: fbm (клетка cell при длинной стороне 512 px, oct октав), раскраска paint(d, o, шум, X, Y, fw, fh) —
+  // считается в каждой точке участка, то есть в разрешении экспорта.
+  function pixTex(cell, oct, paint) {
+    return (x, fw, fh, ox, oy, w, h, seed, [rw, rh] = refSize(fw, fh)) => {
+      const R = Math.max(rw, rh), f = fbmRect(ox, oy, w, h, Math.max(fw, fh) / R, cell * R / 512, oct, U.rng(seed), rw, rh), id = x.createImageData(w, h), d = id.data;
+      for (let j = 0, i = 0; j < h; j++) for (let q = 0; q < w; q++, i++) paint(d, i * 4, f[i], ox + q, oy + j, fw, fh);
+      x.putImageData(id, 0, 0);
+    };
   }
-  const grain = (c1, c2, cell, oct, k = 1) => pixTex((w, h, r) => fbm(w, h, cell * Math.max(w, h) / 512, oct, r), (f, i) => mix(hex(c1), hex(c2), U.clamp((f[i] - 0.5) * k + 0.5, 0, 1)));
-  const marble = (c1, c2, freq) => pixTex((w, h, r) => fbm(w, h, 160 * Math.max(w, h) / 512, 5, r), (f, i, x, y, w) => { const t = Math.abs(Math.sin((x / w) * freq + (y / w) * freq * 0.6 + f[i] * 9)); return mix(hex(c2), hex(c1), Math.pow(t, 0.25)); });
-  function bokeh(bg1, bg2, cols, n) {
-    return (c, rnd) => { const x = c.getContext('2d'), w = c.width, h = c.height, L = Math.max(w, h), g = x.createLinearGradient(0, 0, w, h); g.addColorStop(0, bg1); g.addColorStop(1, bg2); x.fillStyle = g; x.fillRect(0, 0, w, h);
-      for (let i = 0; i < n; i++) { const r = L * (0.02 + rnd() * 0.07), cx = rnd() * w, cy = rnd() * h, col = cols[(rnd() * cols.length) | 0], gr = x.createRadialGradient(cx, cy, 0, cx, cy, r);
-        gr.addColorStop(0, col + 'aa'); gr.addColorStop(0.75, col + '55'); gr.addColorStop(1, col + '00'); x.fillStyle = gr; x.beginPath(); x.arc(cx, cy, r, 0, 7); x.fill(); } };
-  }
-  function stars(bg1, bg2, n, neb) {
-    return (c, rnd) => { const x = c.getContext('2d'), w = c.width, h = c.height, L = Math.max(w, h), g = x.createLinearGradient(0, 0, 0, h); g.addColorStop(0, bg1); g.addColorStop(1, bg2); x.fillStyle = g; x.fillRect(0, 0, w, h);
-      if (neb) for (let i = 0; i < 6; i++) { const cx = rnd() * w, cy = rnd() * h, r = L * (0.15 + rnd() * 0.3), gr = x.createRadialGradient(cx, cy, 0, cx, cy, r), col = neb[i % neb.length]; gr.addColorStop(0, col + '55'); gr.addColorStop(1, col + '00'); x.fillStyle = gr; x.fillRect(0, 0, w, h); }
-      for (let i = 0; i < n; i++) { const s = L * 0.0012 * (0.5 + rnd() * rnd() * 3); x.fillStyle = `rgba(255,255,${220 + rnd() * 35},${0.4 + rnd() * 0.6})`; x.beginPath(); x.arc(rnd() * w, rnd() * h, s, 0, 7); x.fill(); } };
-  }
-  function meshGrad(cols) {
-    return (c, rnd) => { const x = c.getContext('2d'), w = c.width, h = c.height, L = Math.max(w, h); x.fillStyle = cols[0]; x.fillRect(0, 0, w, h);
-      cols.slice(1).forEach((col, i) => { const cx = (0.15 + 0.7 * rnd()) * w, cy = (0.1 + 0.8 * ((i + rnd()) / (cols.length - 1))) * h, r = L * (0.45 + rnd() * 0.3), gr = x.createRadialGradient(cx, cy, 0, cx, cy, r); gr.addColorStop(0, col); gr.addColorStop(1, col + '00'); x.fillStyle = gr; x.fillRect(0, 0, w, h); }); };
-  }
-  function pattern(bg, fg, draw) { return (c, rnd) => { const x = c.getContext('2d'), w = c.width, h = c.height, L = Math.max(w, h); x.fillStyle = bg; x.fillRect(0, 0, w, h); x.fillStyle = fg; x.strokeStyle = fg; draw(x, w, h, L, rnd); }; }
+  const grain = (c1, c2, cell, oct, k = 1) => { const a = hex(c1), b = hex(c2); return pixTex(cell, oct, (d, o, n) => put(d, o, a, b, U.clamp((n - 0.5) * k + 0.5, 0, 1))); };
+  const marble = (c1, c2, freq) => { const a = hex(c2), b = hex(c1); return pixTex(160, 5, (d, o, n, X, Y, fw) => put(d, o, a, b, Math.pow(Math.abs(Math.sin((X / fw) * freq + (Y / fw) * freq * 0.6 + n * 9)), 0.25))); };
+  // Векторная: рисуется в координатах кадра (участок — сдвигом), поэтому края резкие в любом разрешении
+  const vec = (draw) => Object.assign((x, fw, fh, ox, oy, w, h, seed) => { x.save(); x.setTransform(1, 0, 0, 1, -ox, -oy); draw(x, fw, fh, Math.max(fw, fh), U.rng(seed)); x.restore(); }, { vec: true });
+  const bokeh = (bg1, bg2, cols, n) => vec((x, w, h, L, rnd) => {
+    const g = x.createLinearGradient(0, 0, w, h); g.addColorStop(0, bg1); g.addColorStop(1, bg2); x.fillStyle = g; x.fillRect(0, 0, w, h);
+    for (let i = 0; i < n; i++) { const r = L * (0.02 + rnd() * 0.07), cx = rnd() * w, cy = rnd() * h, col = cols[(rnd() * cols.length) | 0], gr = x.createRadialGradient(cx, cy, 0, cx, cy, r);
+      gr.addColorStop(0, col + 'aa'); gr.addColorStop(0.75, col + '55'); gr.addColorStop(1, col + '00'); x.fillStyle = gr; x.beginPath(); x.arc(cx, cy, r, 0, 7); x.fill(); }
+  });
+  const stars = (bg1, bg2, n, neb) => vec((x, w, h, L, rnd) => {
+    const g = x.createLinearGradient(0, 0, 0, h); g.addColorStop(0, bg1); g.addColorStop(1, bg2); x.fillStyle = g; x.fillRect(0, 0, w, h);
+    if (neb) for (let i = 0; i < 6; i++) { const cx = rnd() * w, cy = rnd() * h, r = L * (0.15 + rnd() * 0.3), gr = x.createRadialGradient(cx, cy, 0, cx, cy, r), col = neb[i % neb.length]; gr.addColorStop(0, col + '55'); gr.addColorStop(1, col + '00'); x.fillStyle = gr; x.fillRect(0, 0, w, h); }
+    for (let i = 0; i < n; i++) { const s = L * 0.0012 * (0.5 + rnd() * rnd() * 3); x.fillStyle = `rgba(255,255,${220 + rnd() * 35},${0.4 + rnd() * 0.6})`; x.beginPath(); x.arc(rnd() * w, rnd() * h, s, 0, 7); x.fill(); }
+  });
+  const meshGrad = (cols) => vec((x, w, h, L, rnd) => {
+    x.fillStyle = cols[0]; x.fillRect(0, 0, w, h);
+    cols.slice(1).forEach((col, i) => { const cx = (0.15 + 0.7 * rnd()) * w, cy = (0.1 + 0.8 * ((i + rnd()) / (cols.length - 1))) * h, r = L * (0.45 + rnd() * 0.3), gr = x.createRadialGradient(cx, cy, 0, cx, cy, r); gr.addColorStop(0, col); gr.addColorStop(1, col + '00'); x.fillStyle = gr; x.fillRect(0, 0, w, h); });
+  });
+  const pattern = (bg, fg, draw) => vec((x, w, h, L, rnd) => { x.fillStyle = bg; x.fillRect(0, 0, w, h); x.fillStyle = fg; x.strokeStyle = fg; draw(x, w, h, L, rnd); });
+  const C = (s) => hex(s);
   const TEX = [
     ['paper', 'Бумага', grain('#f4f1ea', '#e2dccf', 24, 5, 1.6)],
     ['kraft', 'Крафт', grain('#c9a87a', '#a9855a', 18, 5, 1.8)],
-    ['canvas', 'Холст', pixTex((w, h, r) => fbm(w, h, 6 * Math.max(w, h) / 512, 2, r), (f, i, x, y, w) => { const L = w / 512, t = (Math.sin(x / (1.6 * L)) * Math.sin(y / (1.6 * L)) + 1) / 2; return mix(hex('#e9e2d3'), hex('#cfc5b0'), t * 0.6 + f[i] * 0.4); })],
-    ['linen', 'Лён', pixTex((w, h, r) => fbm(w, h, 3 * Math.max(w, h) / 512, 2, r), (f, i, x, y, w) => { const L = w / 512; return mix(hex('#ece7dc'), hex('#d5cdbd'), (Math.abs(Math.sin(x / L * 0.9)) * 0.4 + Math.abs(Math.sin(y / L * 1.1)) * 0.4 + f[i] * 0.4) / 1.2); })],
+    ['canvas', 'Холст', ((a, b) => pixTex(6, 2, (d, o, n, X, Y, fw) => { const L = fw / 512, t = (Math.sin(X / (1.6 * L)) * Math.sin(Y / (1.6 * L)) + 1) / 2; put(d, o, a, b, t * 0.6 + n * 0.4); }))(C('#e9e2d3'), C('#cfc5b0'))],
+    ['linen', 'Лён', ((a, b) => pixTex(3, 2, (d, o, n, X, Y, fw) => { const L = fw / 512; put(d, o, a, b, (Math.abs(Math.sin(X / L * 0.9)) * 0.4 + Math.abs(Math.sin(Y / L * 1.1)) * 0.4 + n * 0.4) / 1.2); }))(C('#ece7dc'), C('#d5cdbd'))],
     ['marbleW', 'Мрамор белый', marble('#f7f7f5', '#9a9a9a', 7)],
     ['marbleB', 'Мрамор чёрный', marble('#141414', '#bfa76a', 6)],
     ['marbleG', 'Мрамор зелёный', marble('#0f3d32', '#cfe8dc', 8)],
     ['concrete', 'Бетон', grain('#a7a7a3', '#7d7d79', 40, 6, 2.2)],
     ['plaster', 'Штукатурка', grain('#efe9e1', '#cfc6ba', 70, 6, 2.5)],
     ['sand', 'Песок', grain('#e8d3a9', '#c9ad7a', 6, 4, 2)],
-    ['wood', 'Дерево', pixTex((w, h, r) => fbm(w, h, 120 * Math.max(w, h) / 512, 4, r), (f, i, x, y, w) => { const t = (Math.sin((y / w) * 90 + f[i] * 14) + 1) / 2; return mix(hex('#8a5a33'), hex('#c08a57'), t); })],
+    ['wood', 'Дерево', ((a, b) => pixTex(120, 4, (d, o, n, X, Y, fw) => put(d, o, a, b, (Math.sin((Y / fw) * 90 + n * 14) + 1) / 2)))(C('#8a5a33'), C('#c08a57'))],
     ['stone', 'Камень', grain('#6e6a66', '#a39e97', 30, 6, 2.4)],
     ['ice', 'Лёд', marble('#e8f6ff', '#7fb6d9', 10)],
-    ['watercolor', 'Акварель', pixTex((w, h, r) => fbm(w, h, 200 * Math.max(w, h) / 512, 5, r), (f, i) => { const t = f[i]; return t < 0.45 ? mix(hex('#fbe3e8'), hex('#cfe3f7'), t / 0.45) : mix(hex('#cfe3f7'), hex('#f9f1c9'), (t - 0.45) / 0.55); })],
-    ['clouds', 'Облака', pixTex((w, h, r) => fbm(w, h, 220 * Math.max(w, h) / 512, 6, r), (f, i, x, y, w, h) => mix(mix(hex('#6aa9e9'), hex('#bcdcff'), y / h), [255, 255, 255], U.smooth(0.45, 0.8, f[i])))],
-    ['fog', 'Туман', pixTex((w, h, r) => fbm(w, h, 260 * Math.max(w, h) / 512, 5, r), (f, i, x, y, w, h) => mix(hex('#8e9aa5'), hex('#e6ebef'), U.clamp(f[i] * 0.8 + (1 - y / h) * 0.4, 0, 1)))],
+    ['watercolor', 'Акварель', ((a, b, c) => pixTex(200, 5, (d, o, n) => (n < 0.45 ? put(d, o, a, b, n / 0.45) : put(d, o, b, c, (n - 0.45) / 0.55))))(C('#fbe3e8'), C('#cfe3f7'), C('#f9f1c9'))],
+    ['clouds', 'Облака', ((a, b, wt) => pixTex(220, 6, (d, o, n, X, Y, fw, fh) => { const t = Y / fh, s = U.smooth(0.45, 0.8, n); for (let k = 0; k < 3; k++) { const v = a[k] + (b[k] - a[k]) * t; d[o + k] = v + (wt - v) * s; } d[o + 3] = 255; }))(C('#6aa9e9'), C('#bcdcff'), 255)],
+    ['fog', 'Туман', ((a, b) => pixTex(260, 5, (d, o, n, X, Y, fw, fh) => put(d, o, a, b, U.clamp(n * 0.8 + (1 - Y / fh) * 0.4, 0, 1))))(C('#8e9aa5'), C('#e6ebef'))],
     ['bokehW', 'Боке тёплое', bokeh('#2a1608', '#5a3410', ['#ffcf7a', '#ffad4d', '#fff1c1'], 70)],
     ['bokehC', 'Боке холодное', bokeh('#081a2a', '#10345a', ['#7ad1ff', '#b9a3ff', '#e1f6ff'], 70)],
     ['bokehP', 'Боке розовое', bokeh('#2a0818', '#5a1040', ['#ff7ab8', '#ffc1e0', '#ffd6a0'], 70)],
@@ -242,12 +318,30 @@
   const texCache = new Map();
   const Bg = {
     GRADS, TEX: TEX.map(([id, name]) => ({ id, name })),
-    // текстура для кадра заданной пропорции; long — длинная сторона (≤ 2048: фон мягкий, этого хватает и для 48 Мп)
+    // Готовая текстура для кадра заданной пропорции (long — длинная сторона): превью, миниатюры, заливка текста.
+    // Та же картинка, что drawTex рисует в полном разрешении, только меньше.
     texture(id, aspect, long = 2048) {
       const key = `${id}|${aspect.toFixed(3)}|${long}`; if (texCache.has(key)) return texCache.get(key);
       const t = TEX.find((x) => x[0] === id); if (!t) return null;
-      const w = aspect >= 1 ? long : Math.round(long * aspect), h = aspect >= 1 ? Math.round(long / aspect) : long, c = U.canvas(Math.max(1, w), Math.max(1, h));
-      t[2](c, U.rng(7 + id.length * 131)); texCache.set(key, c); if (texCache.size > 8) texCache.delete(texCache.keys().next().value); return c;
+      const w = Math.max(1, aspect >= 1 ? long : Math.round(long * aspect)), h = Math.max(1, aspect >= 1 ? Math.round(long / aspect) : long), c = U.canvas(w, h);
+      t[2](c.getContext('2d'), w, h, 0, 0, w, h, 7 + id.length * 131, [w, h]); texCache.set(key, c); if (texCache.size > 6) texCache.delete(texCache.keys().next().value); return c;
+    },
+    // Текстура на участке кадра. ctx — холст участка (без трансформации), eo — {ox, oy, fw, fh}: где участок в кадре fw×fh.
+    // full — экспорт (и коллаж): текстура генерируется прямо в этом разрешении, по тайлу, а не растягивается;
+    // иначе (превью) — готовая копия ≤ 2048 px.
+    drawTex(ctx, id, eo, full) {
+      if (!full) { const t = this.texture(id, eo.fw / eo.fh); if (t) this.drawCover(ctx, t, eo); return; }
+      const t = TEX.find((x) => x[0] === id); if (!t) return;
+      const g = t[2], seed = 7 + id.length * 131, fw = Math.round(eo.fw), fh = Math.round(eo.fh), ox = Math.round(eo.ox || 0), oy = Math.round(eo.oy || 0), w = ctx.canvas.width, h = ctx.canvas.height;
+      const B = 1024; if (!g.vec && w * h <= 4 * B * B) return g(ctx, fw, fh, ox, oy, w, h, seed);
+      // векторные — блоками кадра по 1024 px: блок растеризуется одинаково, как бы ни резались тайлы (без швов);
+      // остальные — тоже блоками, если участок велик (холст коллажа): не держать в памяти второй такой же
+      ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+      for (let by = Math.floor(oy / B) * B; by < Math.min(fh, oy + h); by += B) for (let bx = Math.floor(ox / B) * B; bx < Math.min(fw, ox + w); bx += B) {
+        const bw = Math.min(B, fw - bx), bh = Math.min(B, fh - by), c = U.canvas(bw, bh);
+        g(c.getContext('2d'), fw, fh, bx, by, bw, bh, seed); ctx.drawImage(c, bx - ox, by - oy); c.width = c.height = 0;
+      }
+      ctx.restore();
     },
     // CSS-строка градиента (для миниатюр)
     css(g) { return `linear-gradient(${g.angle}deg,${g.colors.join(',')})`; },

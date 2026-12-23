@@ -1,4 +1,5 @@
 window.PX = window.PX || {};
+PX.VER = 'pixa-v14'; // версия приложения — та же, что VER в sw.js (меняются вместе, проверяет smoke.spec.js)
 (function () {
   const U = (PX.U = {});
 
@@ -9,6 +10,9 @@ window.PX = window.PX || {};
     return c;
   };
   U.ctx = (c) => c.getContext('2d', { willReadFrequently: true });
+  // Воркер своей версии: по ?v= Service Worker отдаёт его сразу из кэша, не дожидаясь сети. Имя — для его importScripts:
+  // у скрипта, пришедшего из кэша, в location параметра уже нет
+  U.worker = (file) => new Worker(new URL(`${file}?v=${PX.VER}`, document.baseURI), { name: PX.VER });
   U.clone = (c) => { const n = U.canvas(c.width, c.height); n.getContext('2d').drawImage(c, 0, 0); return n; };
   // уменьшить до max по длинной стороне (если уже меньше, вернёт тот же canvas)
   U.fit = (c, max) => {

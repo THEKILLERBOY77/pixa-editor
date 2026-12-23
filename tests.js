@@ -10,11 +10,19 @@
   async function waitFor(fn, ms = 10000, what = 'условие') { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (fn()) return; } catch (e) {} await sleep(25); } throw new Error('Не дождались: ' + what); }
   const ok = (c, msg) => { if (!c) throw new Error(msg || 'проверка не прошла'); };
   const near = (a, b, tol, msg) => { if (!(Math.abs(a - b) <= tol)) throw new Error(`${msg || ''} ожидалось ≈${b}, получено ${a}`); };
+  // Разделы набора: ?test&sec=0,4 — только эти (номер по порядку, список — в window.__TSEC); ?test&part=2/6 — каждый шестой
+  // раздел начиная со второго. Так набор делится на части, которые идут одновременно в разных вкладках
+  // (см. tests/e2e/builtin.spec.js); каждый раздел сам открывает нужные ему фото.
+  const SECQ = new URLSearchParams(location.search).get('sec'), SECS = SECQ ? new Set(SECQ.split(',').map(Number)) : null, secs = (window.__TSEC = []);
+  const PARTQ = /^(\d+)\/(\d+)$/.exec(new URLSearchParams(location.search).get('part') || ''), inPart = (i) => !PARTQ || i % +PARTQ[2] === PARTQ[1] - 1;
+  const section = (title) => { secs.push({ title, on: inPart(secs.length) && (!SECS || SECS.has(secs.length)), n: 0, ms: 0 }); };
   async function test(name, fn) {
+    const S = secs[secs.length - 1]; if (!S.on) return; S.n++;
     const only = new URLSearchParams(location.search).get('only'); if (only && !only.split('|').some((q) => name.includes(q))) return; // ?test&only=часть-названия — отладка одного теста
     const e0 = errors.length, t0 = performance.now(); window.__TCUR = name; window.__TRES = results;
     try { await fn(); if (errors.length > e0) throw new Error('Ошибки в консоли: ' + errors.slice(e0).join(' | ')); results.push({ name, ok: true, ms: Math.round(performance.now() - t0) }); }
-    catch (e) { results.push({ name, ok: false, err: e.message || String(e) }); }
+    catch (e) { results.push({ name, ok: false, err: e.message || String(e), ms: Math.round(performance.now() - t0) }); }
+    S.ms += performance.now() - t0;
   }
   const loadScript = (src) => new Promise((r, j) => { const s = document.createElement('script'); s.src = src; s.onload = r; s.onerror = j; document.body.appendChild(s); });
   const px = (c, x, y) => Array.from(U.ctx(c).getImageData(x, y, 1, 1).data);
@@ -40,8 +48,33 @@
   const settle = async () => { await frame(); await frame(); A.renderNow(false); };
   const ptr = (type, xf, yf, id) => { const v = $('#view'), r = v.getBoundingClientRect(); const el = type === 'pointerdown' ? document.elementFromPoint(r.left + xf * r.width, r.top + yf * r.height) || $('#stage') : $('#stage'); el.dispatchEvent(new PointerEvent(type, { pointerId: id, clientX: r.left + xf * r.width, clientY: r.top + yf * r.height, bubbles: true, isPrimary: id === 1 })); };
   const withDoc = (fn) => { const n = D.clone(E.doc); fn(n); A.setDoc(n); A.renderNow(false); };
+  const slAt = (el, dx = 0) => { const r = el.getBoundingClientRect(); return { bubbles: true, pointerId: 7, clientX: r.left + r.width / 2 + dx, clientY: r.top + r.height / 2 }; };
+  const slTap = (sel, dx = 0) => { const el = $(sel); el.dispatchEvent(new PointerEvent('pointerdown', slAt(el))); el.dispatchEvent(new PointerEvent('pointerup', slAt(el, dx))); };
+
+  /* ===== тестовый профиль и офлайн ===== */
+  section('тестовый профиль и офлайн');
+  await test('Тесты работают в своей базе: черновики и настройки пользователя не трогаются', async () => {
+    ok(PXDB.name === 'pixa-test', 'база ' + PXDB.name);
+    ok(!(await PXDB.listProjects()).length && (await PXDB.getPref('filters')) === undefined && (await PXDB.getPref('export')) === undefined, 'тестовая база пустая при запуске');
+    ok(!E.fprefs.favs.length && !E.fprefs.hidden.length && E.prefs.format === 'auto' && E.prefs.quality === 'original' && !E.clip, 'настройки по умолчанию, а не пользователя');
+  });
+  await test('Офлайн: строка состояния в «Дополнительно»', async () => {
+    const T = PX.offline.text;
+    ok(T({ total: 190, missing: 0 }).includes('всё скачано'), T({ total: 190, missing: 0 }));
+    ok(T({ total: 190, missing: 3, busy: true }) === 'Офлайн: докачиваю ещё 3 файла…', T({ missing: 3, busy: true }));
+    ok(T({ total: 190, missing: 21, busy: false }).startsWith('Офлайн: осталось скачать 21 файл —'), T({ missing: 21 }));
+    ok(T({ missing: 12, busy: true }).includes('12 файлов') && T({ missing: 1, busy: true }).includes('1 файл…'), 'склонение');
+    await A.openBlob(await jpeg(400, 300), null, 'офлайн'); await settle();
+    click('#b-more'); ok($('#off-st') && $('#off-st').textContent.startsWith('Офлайн'), 'строка есть');
+    const sw = !!(navigator.serviceWorker && (await navigator.serviceWorker.getRegistration()));
+    await waitFor(() => !$('#off-st').textContent.includes('проверяю'), 6000, 'ответ SW');
+    const t = $('#off-st').textContent; ok(sw ? /скачано|докачиваю|осталось/.test(t) : /выключен|недоступен/.test(t), t);
+    click('[data-close]'); ok(!$('#off-st'), 'лист закрыт');
+    await PXDB.deleteProject(E.proj.id); A.closeEditor();
+  });
 
   /* ===== геометрия ===== */
+  section('геометрия');
   await test('Геометрия: матрицы, поворот 90° меняет размеры, обратная матрица', () => {
     const i0 = G.info(G.defGeo(), 400, 300); ok(i0.gw === 400 && i0.gh === 300);
     const g1 = G.rotate(G.defGeo(), true), i1 = G.info(g1, 400, 300); ok(i1.gw === 300 && i1.gh === 400, `${i1.gw}x${i1.gh}`);
@@ -63,6 +96,7 @@
   });
 
   /* ===== EXIF, исходник, история ===== */
+  section('EXIF, исходник, история');
   await test('EXIF: запись и чтение даты съёмки и модели', () => {
     const t = PXExif.build({ DateTimeOriginal: '2026:11:01 10:00:00', Model: 'iPhone 15 Pro', Make: 'Apple' }, 100, 50);
     const jpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe1, (t.length + 8) >> 8, (t.length + 8) & 255, 0x45, 0x78, 0x69, 0x66, 0, 0, ...t, 0xff, 0xd9]);
@@ -81,8 +115,29 @@
     for (let i = 0; i < 60; i++) h.undo(); ok(h.current().n === 90 && h.canUndo);
     ok(h.push({ n: 90 }) === false, 'одинаковое состояние не пишется'); h.push({ n: 999 }); ok(!h.canRedo, 'новая ветка');
   });
+  await test('История: загруженная копия не меняет запись проекта (и на пределе 120 шагов)', () => {
+    const h = new D.History({ n: 0 }); for (let i = 1; i <= 130; i++) h.push({ n: i });
+    const rec = JSON.parse(JSON.stringify(h.toJSON())), saved = JSON.stringify(rec), g = D.History.from(rec);
+    ok(g.stack.length === 120 && g.current().n === 130, 'загружена');
+    g.push({ n: 999 }); g.undo(); g.undo(); g.push({ n: 777 });
+    ok(JSON.stringify(rec) === saved, 'запись проекта не изменилась');
+  });
+  await test('↶ в маске эффекта убирает последний штрих, а не весь эффект и прошлый шаг', async () => {
+    await A.openBlob(await jpeg(800, 600), 'effects', 'маска-отмена'); await settle();
+    withDoc((n) => { n.ops = [{ id: 'sep', type: 'effect', fx: 'sepia', s: 0.8 }]; });
+    tab('effects'); click(`[data-act="effcat"][data-v="${PX.effects.get('glow').cat}"]`); click('[data-act="eff"][data-v="glow"]'); click('[data-act="effmask"]'); ok(E.effMaskOn, 'режим маски');
+    for (const y of [0.4, 0.6]) { ptr('pointerdown', 0.3, y, 9); ptr('pointermove', 0.6, y, 9); ptr('pointerup', 0.6, y, 9); }
+    const g = () => E.draft && E.draft.ops.find((o) => o.fx === 'glow');
+    ok(g() && g().mask.strokes.length === 2, 'два штриха');
+    click('#b-undo'); ok(g() && g().mask.strokes.length === 1 && E.effMaskOn, '↶ убрал один штрих');
+    click('#b-undo'); ok(g() && !g().mask.strokes.length, '↶ убрал второй штрих');
+    click('#b-undo'); ok(!E.draft && !E.effMaskOn && E.doc.ops.length === 1 && E.doc.ops[0].fx === 'sepia', 'затем — несохранённый эффект целиком, «Сепия» на месте');
+    click('#b-undo'); ok(!E.doc.ops.length, 'дальше — обычная история');
+    tab(null);
+  });
 
   /* ===== энкодеры в браузере ===== */
+  section('энкодеры в браузере');
   await loadScript('vendor/jpeg-stream/jpeg-stream.js'); await loadScript('core/png-stream.js');
   await test('Потоковый JPEG (q100) декодируется браузером с PSNR > 40 дБ', async () => {
     const W = 333, H = 201, c = U.canvas(W, H), x = c.getContext('2d'); const g = x.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#103080'); g.addColorStop(1, '#f0c040'); x.fillStyle = g; x.fillRect(0, 0, W, H); x.fillStyle = '#e00'; x.fillRect(40, 40, 60, 30);
@@ -102,6 +157,7 @@
   });
 
   /* ===== конвейер: тайлы, превью, разрешение ===== */
+  section('конвейер: тайлы, превью, разрешение');
   await test('Открытие фото 1600×1200 в редакторе', async () => { await A.openBlob(await jpeg(1600, 1200), 'filters', 'тест'); await settle(); ok(E.src.w === 1600 && $('#view').width > 0); });
   const heavy = (n) => {
     n.color.adj = { grain: 0.5, vignette: 0.4, sharpen: 0.5, contrast: 0.2 }; n.color.filter = { id: 'film', k: 1 };
@@ -128,25 +184,125 @@
     const a = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
     const r = seams(a, b, 256); ok(r.edge < r.n * 0.00005, `у границ тайлов ${r.edge} из ${r.over} расхождений (макс ${r.mx})`); ok(r.over < r.n * 0.001, `всего расхождений ${r.over}`);
   });
-  for (const fx of PX.effects.list.map((e) => e.id)) await test(`Эффект «${PX.effects.get(fx).name}»: без швов на тайлах`, async () => {
-    withDoc((n) => { n.geo = G.defGeo(); n.frame = { type: 'none' }; n.layers = []; n.color = { adj: {}, filter: { id: 'none', k: 1 } }; n.ops = [{ id: 'x' + fx, type: 'effect', fx, s: 0.7, duo: 1 }]; });
-    const a = await decode((await A.exportNow({ format: 'png', tile: 200 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
-    const r = diff(a, b, 8); ok(r.over / r.n < 0.0002, `${fx}: заметных расхождений ${r.over}, макс ${r.mx}`);
+  // Как 48 Мп на iPhone, только быстрее: лимит холста меньше, а сдвиги эффектов и дисторсии — во весь кадр.
+  // Участки делятся так, что ни один холст конвейера не больше лимита, а картинка — та же, что одним куском.
+  await test('Экспорт при малом лимите холста: дисторсия ±100, мозаика-полосы, датамош + глитч — в лимите и без швов', async () => {
+    const P = A.pipe, LIM = 600 * 600; let big = 0;
+    const cases = [['дисторсия −100', (n) => { n.color.adj = { distortion: -1, sharpen: 0.4 }; }], ['дисторсия +100 и аберрация', (n) => { n.color.adj = { distortion: 1, ca: 1 }; }],
+      ['мозаика-полосы', (n) => { n.ops = [{ id: 'b', type: 'effect', fx: 'bars', s: 1 }]; }],
+      ['датамош + глитч', (n) => { n.ops = [{ id: 'd', type: 'effect', fx: 'datamosh', s: 1, p: { a: 1 } }, { id: 'g', type: 'effect', fx: 'glitch', s: 1 }]; }]];
+    try {
+      for (const [name, fn] of cases) {
+        withDoc((n) => { n.geo = G.defGeo(); n.frame = { type: 'none' }; n.layers = []; n.ops = []; n.color = { adj: {}, filter: { id: 'none', k: 1 } }; fn(n); });
+        const ref = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
+        const st0 = P.stage; big = 0; P.stage = function (r, k, S) { const c = st0.call(this, r, k, S); if (S.full && S.sx === 1) big = Math.max(big, c.width * c.height); return c; }; // участки экспорта (не превью и не уменьшенная копия кадра ≤ 1024 px)
+        const a = await decode((await P.export(E.doc, E.src, E.an, { format: 'png', canvasLimit: LIM })).blob); delete P.stage;
+        ok(big <= LIM, `${name}: холст ${big} px > ${LIM}`);
+        const r = diff(a, ref, 8); ok(r.over / r.n < 0.0002, `${name}: расхождений ${r.over}, макс ${r.mx}`);
+      }
+      // лимита не хватает даже на маленький участок — понятная ошибка сразу, а не через минуту тайлов
+      withDoc((n) => { n.color = { adj: {}, filter: { id: 'none', k: 1 } }; cases[3][1](n); });
+      const t0 = performance.now(); let err = '';
+      try { await P.export(E.doc, E.src, E.an, { format: 'png', canvasLimit: 200 * 200 }); } catch (e) { err = e.message; }
+      ok(/слишком далеко/.test(err), 'ошибка: ' + err); ok(performance.now() - t0 < 3000, 'сразу, а не через ' + Math.round(performance.now() - t0) + ' мс');
+    } finally { delete P.stage; }
   });
+  // Потеря WebGL-контекста посреди сохранения: тайл перерисовывается после восстановления (LUT, кривая, карты кадра —
+  // заново), файл тот же; не вернулся — понятная ошибка вместо испорченного файла; следующее сохранение работает.
+  await test('Потеря WebGL-контекста во время сохранения: тот же файл или понятная ошибка', async () => {
+    withDoc((n) => { n.geo = G.defGeo(); n.frame = { type: 'none' }; n.layers = []; n.ops = [];
+      n.color = { adj: { exposure: 0.2, sharpen: 0.5 }, filter: { id: PXFilters.LIST[6].id, k: 1 }, curves: { rgb: [[0, 0], [0.3, 0.15], [0.7, 0.9], [1, 1]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [0.5, 0.65], [1, 1]] } }; });
+    const ref = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob);
+    const P = A.pipe, proto = PX.GL.Engine.prototype, r0 = proto.render;
+    // n-я отрисовка тайла экспорта теряет контекст (restoreMs < 0 — без восстановления)
+    const loseAt = (n, restoreMs) => { let i = 0; proto.render = function (p, v) { r0.call(this, p, v); if (this !== P.gl && ++i === n) { const ext = this.gl.getExtension('WEBGL_lose_context'); ext.loseContext(); if (restoreMs >= 0) setTimeout(() => ext.restoreContext(), restoreMs); } }; };
+    try {
+      loseAt(5, 30);
+      const a = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob), r = diff(a, ref, 2);
+      ok(r.over === 0, `после восстановления: расхождений ${r.over}, макс ${r.mx}`);
+      loseAt(5, -1); P.glWait = 300; let err = '';
+      try { await A.exportNow({ format: 'png', tile: 256 }); } catch (e) { err = e.message; }
+      ok(/Видеопамять сброшена/.test(err), 'ошибка: ' + (err || 'нет — файл сохранён испорченным'));
+      proto.render = r0;
+      const b = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob); ok(diff(b, ref, 2).over === 0, 'следующее сохранение — как было');
+    } finally { proto.render = r0; P.glWait = 5000; }
+  });
+  // Объединённые слои — группа «Обычный» 100 %: слои внутри смешиваются с фото, как до объединения
+  await test('Объединить вниз и все: картинка не меняется (умножение, разница, яркий свет, непрозрачность)', async () => {
+    const sh = (shape, x, color, blend, opacity) => D.newLayer('shape', { shape, x, y: 0.5, w: 0.3, h: 0.3, scale: 1, rot: 0.2, fill: { type: 'color', color }, stroke: null, shadow: false, blend, opacity });
+    withDoc((n) => { n.geo = G.defGeo(); n.frame = { type: 'none' }; n.ops = []; n.color = { adj: {}, filter: { id: 'none', k: 1 } };
+      n.layers = [sh('rect', 0.3, '#ff3b5c', 'source-over', 1), sh('circle', 0.42, '#2050ff', 'multiply', 0.7), sh('star', 0.55, '#ffd60a', 'difference', 1), sh('heart', 0.65, '#40ff80', 'vivid-light', 0.8),
+        D.newLayer('text', { x: 0.5, y: 0.3, size: 0.08, rot: 0, scale: 1, text: 'Слои', color: '#ffffff', font: 0, bold: true, opacity: 0.5 })]; });
+    const view = () => { const v = $('#view'), c = U.canvas(v.width, v.height); c.getContext('2d').drawImage(v, 0, 0); return c; };
+    const ref = await decode((await A.exportNow({ format: 'png' })).blob), v0 = view();
+    click('#b-layers'); await sleep(30);
+    const top = E.doc.layers[E.doc.layers.length - 1].id; click(`[data-pick="${top}"]`); click('[data-lact="mdown"]'); ok(E.doc.layers.length === 4 && E.doc.layers[3].kind === 'group', 'вниз');
+    A.renderNow(false); const a = await decode((await A.exportNow({ format: 'png' })).blob);
+    let r = diff(a, ref, 2); ok(r.over === 0, `объединить вниз: расхождений ${r.over}, макс ${r.mx}`); ok(diff(view(), v0, 1000).mean < 0.05, 'превью после «вниз»');
+    click('[data-lact="mall"]'); ok(E.doc.layers.length === 1 && E.doc.layers[0].kind === 'group', 'все');
+    A.renderNow(false); const b = await decode((await A.exportNow({ format: 'png' })).blob);
+    r = diff(b, ref, 2); ok(r.over === 0, `объединить все: расхождений ${r.over}, макс ${r.mx}`); ok(diff(view(), v0, 1000).mean < 0.05, 'превью после «все»');
+    click('[data-lact="close"]');
+    // у самой группы — непрозрачность и режим: действуют на группу целиком
+    withDoc((n) => { n.layers[0].opacity = 0.5; }); const h = await decode((await A.exportNow({ format: 'png' })).blob);
+    withDoc((n) => { n.layers = []; }); const none = await decode((await A.exportNow({ format: 'png' })).blob);
+    const mid = (p, q, z) => { const x = px(p, 800, 600), y = px(q, 800, 600), w = px(z, 800, 600); return [0, 1, 2].every((i) => Math.abs(x[i] - (y[i] + w[i]) / 2) <= 3); };
+    ok(mid(h, b, none), `группа 50 %: ${px(h, 800, 600)} между ${px(b, 800, 600)} и ${px(none, 800, 600)}`);
+  });
+  // Фигура больше 4096 px на экспорте рисуется векторно в каждом тайле: край чёткий (1:1), без швов
+  await test('Фигура крупнее 4096 px на экспорте: край чёткий, без швов', async () => {
+    withDoc((n) => { n.geo = G.defGeo(); n.frame = { type: 'none' }; n.ops = []; n.color = { adj: {}, filter: { id: 'none', k: 1 } };
+      n.layers = [D.newLayer('shape', { shape: 'rect', x: 0.5, y: 0.5, w: 10, h: 10, scale: 1, rot: 0, fill: { type: 'color', color: '#ffffff' }, stroke: null, shadow: false }),
+        D.newLayer('shape', { shape: 'circle', x: -1.5, y: 0.5, w: 4, h: 4, scale: 1, rot: 0, fill: { type: 'color', color: '#000000' }, stroke: null, shadow: false })]; });
+    const a = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
+    const r = diff(a, b, 3); ok(r.over === 0, `швы: ${r.over}, макс ${r.mx}`);
+    // край круга радиусом 3200 px пересекает строки около x = 800: полутоновых пикселей в строке — не больше двух
+    const d = U.ctx(b).getImageData(0, 500, b.width, 200).data; let soft = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i] > 15 && d[i] < 240) soft++;
+    ok(soft / 200 <= 2, 'ширина края ' + (soft / 200).toFixed(2) + ' px');
+    withDoc((n) => { n.layers = []; });
+  });
+  await test('Качество HD: тот же размер, края заметно резче, цвет не меняется', async () => {
+    await A.openBlob(await jpeg(1600, 1200), 'filters', 'HD'); await settle(); withDoc((n) => { n.color.adj = { blur: 0.12 }; });
+    const a = await decode((await A.exportNow({ format: 'png', hd: false })).blob), b = await decode((await A.exportNow({ format: 'png', hd: true })).blob); ok(a.width === 1600 && b.width === 1600 && b.height === 1200, 'размер исходника');
+    const edge = (c) => { const d = U.ctx(c).getImageData(0, 0, c.width, c.height).data, w = c.width; let s = 0, n = 0; for (let y = 1; y < c.height - 1; y += 2) for (let x = 1; x < w - 1; x++) { const i = (y * w + x) * 4 + 1; s += Math.abs(4 * d[i] - d[i - 4] - d[i + 4] - d[i - w * 4] - d[i + w * 4]); n++; } return s / n; };
+    const ea = edge(a), eb = edge(b); ok(eb > ea * 1.15, `резкость ${ea.toFixed(2)} → ${eb.toFixed(2)}`); const mean = (c) => { const m = U.canvas(1, 1), x = m.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(U.fit(c, 16), 0, 0, 1, 1); return px(m, 0, 0); }, ma = mean(a), mb = mean(b);
+    for (let i = 0; i < 3; i++) near(ma[i], mb[i], 3, 'средний цвет');
+  });
+
+  /* ===== каждый эффект — без швов на тайлах (три раздела, чтобы шли одновременно) ===== */
+  for (let part = 0; part < 3; part++) {
+    section('эффекты без швов ' + (part + 1) + '/3');
+    for (const fx of PX.effects.list.map((e) => e.id).filter((_, i) => i % 3 === part)) await test(`Эффект «${PX.effects.get(fx).name}»: без швов на тайлах`, async () => {
+      if (!E.src || E.proj.name !== 'швы') { await A.openBlob(await jpeg(1600, 1200), 'filters', 'швы'); await settle(); }
+      withDoc((n) => { n.geo = G.defGeo(); n.frame = { type: 'none' }; n.layers = []; n.color = { adj: {}, filter: { id: 'none', k: 1 } }; n.ops = [{ id: 'x' + fx, type: 'effect', fx, s: 0.7, duo: 1 }]; });
+      const a = await decode((await A.exportNow({ format: 'png', tile: 200 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
+      const r = diff(a, b, 8); ok(r.over / r.n < 0.0002, `${fx}: заметных расхождений ${r.over}, макс ${r.mx}`);
+    });
+  }
+
   /* ===== движок эффектов ===== */
+  section('движок эффектов');
   const fxPic = () => { const c = U.canvas(160, 120), x = c.getContext('2d'), g = x.createLinearGradient(0, 0, 160, 120); g.addColorStop(0, '#203a80'); g.addColorStop(1, '#f0b040'); x.fillStyle = g; x.fillRect(0, 0, 160, 120); x.fillStyle = '#fff'; x.fillRect(100, 20, 30, 30); x.fillStyle = '#c01830'; x.beginPath(); x.arc(50, 80, 22, 0, 7); x.fill(); return c; };
-  await test('Эффекты: ≥ 80 рецептов в 8 категориях, у каждого есть сила и 0–3 параметра', () => {
+  await test('Эффекты: ≥ 80 рецептов в 8 категориях, у каждого есть сила и 1–3 своих параметра', () => {
     const L = PX.effects.list; ok(L.length >= 80, 'эффектов ' + L.length);
     ok(new Set(L.map((e) => e.id)).size === L.length, 'id уникальны');
     for (const [c] of PX.effects.CATS) ok(L.some((e) => e.cat === c), 'категория ' + c);
-    for (const e of L) { ok(e.params.length <= 3, e.id); ok(PX.effects.CATS.some((c) => c[0] === e.cat), e.id + ': категория'); for (const st of [...(e.low || []), ...(e.steps || [])]) ok(PX.effects.BASE[st.op], `${e.id}: нет операции ${st.op}`); for (const p of e.pull || []) ok(PX.effects.MAPS[p.map], `${e.id}: нет карты ${p.map}`); }
+    for (const e of L) { ok(e.params.length >= 1 && e.params.length <= 3, `${e.id}: параметров ${e.params.length}`); ok(PX.effects.CATS.some((c) => c[0] === e.cat), e.id + ': категория'); for (const st of [...(e.low || []), ...(e.steps || [])]) ok(PX.effects.BASE[st.op], `${e.id}: нет операции ${st.op}`); for (const p of e.pull || []) ok(PX.effects.MAPS[p.map], `${e.id}: нет карты ${p.map}`); }
     ok(PX.effects.DUO.length >= 10, 'пар дуотона ≥ 10'); ok(L.filter((e) => /^leak/.test(e.id)).length >= 10, 'засветок ≥ 10');
   });
-  await test('Эффекты: каждый меняет картинку, сила 0 у смешиваемых — почти без изменений', () => {
+  await test('Эффекты: каждый меняет картинку; сила 0 и непрозрачность 0 — фото без изменений, 50 % — посередине', () => {
     const c = fxPic(), bad = [];
     for (const e of PX.effects.list) { const r = PX.effects.runSimple(c, { fx: e.id, s: 0.7 }); const df = diff(c, r); if (r.width !== c.width || r.height !== c.height || (df.mean < 0.4 && df.mx < 40)) bad.push(e.id); }
     ok(!bad.length, 'не изменили картинку: ' + bad.join(', '));
-    for (const e of PX.effects.list.filter((x) => x.mix)) { const r = PX.effects.runSimple(c, { fx: e.id, s: 0 }); ok(diff(c, r).mean < 0.6, e.id + ' при силе 0'); }
+    for (const e of PX.effects.list) {
+      ok(diff(c, PX.effects.runSimple(c, { fx: e.id, s: 0 })).mx === 0, e.id + ' при силе 0'); ok(diff(c, PX.effects.runSimple(c, { fx: e.id, s: 0.7, opacity: 0 })).mx === 0, e.id + ' при непрозрачности 0');
+    }
+    for (const fx of ['sepia', 'pixel', 'blur', 'kaleido', 'ascii']) {
+      const full = diff(c, PX.effects.runSimple(c, { fx, s: 0.7 })).mean, half = diff(c, PX.effects.runSimple(c, { fx, s: 0.7, opacity: 0.5 })).mean; near(half / full, 0.5, 0.03, fx + ': половина непрозрачности,');
+    }
+    // сила у «проявляемых» растёт плавно: 1 % почти не виден, скачка нет
+    for (const e of PX.effects.list) { const d1 = diff(c, PX.effects.runSimple(c, { fx: e.id, s: 0.01 })).mean, d7 = diff(c, PX.effects.runSimple(c, { fx: e.id, s: 0.7 })).mean; ok(d1 < Math.max(1.5, d7 * 0.12), `${e.id}: на силе 1 % уже ${d1.toFixed(1)} из ${d7.toFixed(1)}`); }
   });
   await test('Эффекты: старый формат (duo) и параметры читаются', () => {
     const c = fxPic(), a = PX.effects.runSimple(c, { fx: 'duo', s: 1, duo: 3 }), b = PX.effects.runSimple(c, { fx: 'duo', s: 1, p: { a: 3 } }), d = PX.effects.runSimple(c, { fx: 'duo', s: 1, p: { a: 0 } });
@@ -155,6 +311,7 @@
     const k3 = PX.effects.runSimple(c, { fx: 'kaleido', s: 1, p: { a: 3 } }), k8 = PX.effects.runSimple(c, { fx: 'kaleido', s: 1, p: { a: 8 } }); ok(diff(k3, k8).mean > 2, 'сегменты калейдоскопа');
   });
   await test('Эффекты: маска-кисть «только здесь» и «стереть эффект»', async () => {
+    await A.openBlob(await jpeg(1600, 1200), 'filters', 'маска'); await settle();
     withDoc((n) => { n.geo = G.defGeo(); n.frame = { type: 'none' }; n.layers = []; n.color = { adj: {}, filter: { id: 'none', k: 1 } }; n.ops = []; });
     const base = await decode((await A.exportNow({ format: 'png' })).blob);
     const st = [{ pts: [[0.05, 0.5], [0.3, 0.5]], w: 0.12 }];
@@ -168,13 +325,88 @@
     const a = await decode((await A.exportNow({ format: 'png', tile: 200 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
     ok(diff(a, b, 8).over === 0, 'маска без швов на тайлах');
   });
+  await test('Эффекты: маска по мазкам — у каждого мазка свой режим, мазки по порядку', async () => {
+    withDoc((n) => { n.geo = G.defGeo(); n.frame = { type: 'none' }; n.layers = []; n.color = { adj: {}, filter: { id: 'none', k: 1 } }; n.ops = []; });
+    const base = await decode((await A.exportNow({ format: 'png' })).blob), W = base.width, H = base.height;
+    const d = (a, p) => { const x = px(a, Math.round(p[0] * W), Math.round(p[1] * H)), y = px(base, Math.round(p[0] * W), Math.round(p[1] * H)); return Math.abs(x[0] - y[0]) + Math.abs(x[1] - y[1]) + Math.abs(x[2] - y[2]); };
+    const P1 = [0.15, 0.5], P2 = [0.52, 0.5], OUT = [0.8, 0.2], paint = { pts: [[0.05, 0.5], [0.62, 0.5]], w: 0.12 }, rub = { pts: [[0.42, 0.5], [0.62, 0.5]], w: 0.12 };
+    const run = async (st) => { withDoc((n) => { n.ops = [{ id: 'mp', type: 'effect', fx: 'sepia', s: 1, mask: { mode: 'only', strokes: st } }]; }); return decode((await A.exportNow({ format: 'png' })).blob); };
+    let r = await run([Object.assign({ e: 0 }, paint), Object.assign({ e: 1 }, rub)]);
+    ok(d(r, P1) > 20 && d(r, P2) < 4 && d(r, OUT) < 4, `закрасили и стёрли излишек: ${d(r, P1)} / ${d(r, P2)} / ${d(r, OUT)}`);
+    r = await run([Object.assign({ e: 1 }, paint), Object.assign({ e: 0 }, rub)]);
+    ok(d(r, P1) < 4 && d(r, P2) > 20 && d(r, OUT) > 20, `стёрли, потом вернули часть: ${d(r, P1)} / ${d(r, P2)} / ${d(r, OUT)}`);
+    const a = await decode((await A.exportNow({ format: 'png', tile: 200 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
+    ok(diff(a, b, 8).over === 0, 'без швов на тайлах');
+  });
   await test('Эффекты: порядок в стеке меняет результат', async () => {
     withDoc((n) => { n.ops = [{ id: 's1', type: 'effect', fx: 'pixel', s: 0.5 }, { id: 's2', type: 'effect', fx: 'blur', s: 0.6 }]; });
     const a = await decode((await A.exportNow({ format: 'png' })).blob);
     withDoc((n) => { n.ops = [{ id: 's2', type: 'effect', fx: 'blur', s: 0.6 }, { id: 's1', type: 'effect', fx: 'pixel', s: 0.5 }]; });
     const b = await decode((await A.exportNow({ format: 'png' })).blob); ok(diff(a, b).mean > 1, 'разница ' + diff(a, b).mean.toFixed(2));
   });
+  await test('Эффекты: переключатели меняют картинку, «Человек резкий» просит маску и оставляет человека резким', () => {
+    const c = fxPic(), run = (fx, p, o) => PX.effects.runSimple(c, { fx, s: 0.8, p }, o), left = (w, h) => { const m = new Uint8Array(w * h); for (let i = 0; i < m.length; i++) m[i] = i % w < w / 2 ? 255 : 0; return m; };
+    let n = 0;
+    for (const e of PX.effects.list) for (const q of e.params.filter((x) => x.bool)) {
+      n++; const o = q.needs === 'person' ? { person: left } : {}, d = diff(run(e.id, { [q.id]: 0 }, o), run(e.id, { [q.id]: 1 }, o)); ok(d.mean > 0.05 || d.mx > 30, `${e.name}: «${q.n}» ничего не меняет (${d.mean.toFixed(3)}, макс ${d.mx})`);
+    }
+    ok(n >= 13, 'переключателей ' + n);
+    const N = PX.effects.needs; ok(N({ fx: 'longexp', p: { b: 1 } }) === 'person' && !N({ fx: 'longexp' }) && !N({ fx: 'longexp', p: { b: 0 } }) && N({ fx: 'portrait' }) === 'person', 'кому нужна маска');
+    for (const fx of ['longexp', 'blur']) { const r = run(fx, { b: 1 }, { person: left }), part = (x0) => { let s = 0; for (let y = 10; y < 110; y += 5) for (let x = x0; x < x0 + 60; x += 5) { const a = px(c, x, y), b = px(r, x, y); s += Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]); } return s / 240; }; ok(part(8) < 3 && part(92) > 6, `${fx}: человек ${part(8).toFixed(1)}, фон ${part(92).toFixed(1)}`); }
+  });
+  await test('Эффекты: фильтр — шаг стека: порядок, маска, непрозрачность, без швов, как фильтр из вкладки', async () => {
+    const c = fxPic(), run = (im, op) => PX.effects.runSimple(im, op), grey = (im) => { const d = U.ctx(im).getImageData(0, 0, im.width, im.height).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]); return s / (d.length / 4); };
+    const noir = { fx: 'filter', lut: 'noir', s: 1 }, duo = { fx: 'duo', s: 1, p: { a: 2 } };
+    ok(grey(run(run(c, duo), noir)) < 3 && grey(run(run(c, noir), duo)) > 20, 'фильтр после дуотона — ч/б, до него — цветной'); ok(PX.effects.title(noir) === 'Фильтр «' + PXFilters.get('noir').name + '»', PX.effects.title(noir));
+    await A.openBlob(await jpeg(900, 700), 'effects', 'фильтр-шаг'); await settle();
+    const base = () => withDoc((n) => { n.geo = G.defGeo(); n.frame = { type: 'none' }; n.layers = []; n.color = { adj: {}, filter: { id: 'none', k: 1 } }; n.ops = []; }), exp = async (o) => decode((await A.exportNow(Object.assign({ format: 'png' }, o))).blob);
+    base(); const src = await exp(); withDoc((n) => { n.color.filter = { id: 'golden', k: 0.8 }; }); const tabF = await exp();
+    base(); withDoc((n) => { n.ops = [{ id: 'ff', type: 'effect', fx: 'filter', lut: 'golden', s: 0.8 }]; }); const stepF = await exp(), t2 = await exp({ tile: 200 });
+    ok(diff(tabF, stepF).mean < 1.2, 'как во вкладке «Фильтры»: ' + diff(tabF, stepF).mean.toFixed(2)); ok(diff(stepF, t2, 2).over === 0, 'без швов');
+    withDoc((n) => { n.ops[0].mask = { mode: 'only', strokes: [{ pts: [[0.1, 0.5], [0.35, 0.5]], w: 0.15 }] }; }); const m = await exp(), at = (im, x) => px(im, x, 350), dd = (a, b) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+    ok(dd(at(m, 200), at(stepF, 200)) <= 3 && dd(at(m, 700), at(src, 700)) <= 1 && dd(at(src, 200), at(stepF, 200)) > 6, 'маска-кисть: внутри фильтр, снаружи исходник');
+  });
+  await test('Эффекты: «Фильтры», «Непрозрачность» и переключатели в панели', async () => {
+    tab('effects'); click('[data-act="effcat"][data-v="filter"]'); ok($$('#panel [data-act="efffcat"]').length >= 10, 'категории фильтров');
+    click('[data-act="efffilter"]'); const op = () => A.cur().ops.find((o) => o.id === E.effDraft); ok(op().fx === 'filter' && PXFilters.get(op().lut), 'фильтр добавлен шагом');
+    ok($$('#panel [data-act="effp"]').map((b) => b.dataset.v).join() === 's,o', 'у фильтра — сила и непрозрачность');
+    click('[data-act="effp"][data-v="o"]'); input('[data-in="effp:o"]', 35, true); near(op().opacity, 0.35, 1e-9, 'непрозрачность'); ok($('#panel [data-act="effsel"]').textContent.includes('Фильтр «'), 'имя в стеке');
+    slTap('[data-in="effp:o"]'); slTap('[data-in="effp:o"]'); ok(op().opacity === 1 || op().opacity == null, 'сброс непрозрачности — к 100: ' + op().opacity);
+    click('[data-act="effnew"]'); click('[data-act="effcat"][data-v="light"]'); click('[data-act="eff"][data-v="leak1"]'); const b0 = $('[data-act="efftog"]'); ok(b0 && /Выкл/.test(b0.textContent), 'переключатель выключен');
+    click('[data-act="efftog"]'); ok(op().p.a === 1 && /Вкл/.test($('[data-act="efftog"]').textContent), 'включён касанием'); click('#t-no');
+  });
+  await test('Эффекты: клетки (ASCII, кристаллы, мозаика) одинаковы в превью и в крупном экспорте', () => {
+    const mk = (W, H) => { const c = U.canvas(W, H), x = c.getContext('2d'), g = x.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#203a80'); g.addColorStop(1, '#f0b040'); x.fillStyle = g; x.fillRect(0, 0, W, H); for (let i = 0; i < 400; i++) { x.fillStyle = i % 2 ? '#fff' : '#111'; x.fillRect(((i * 97) % 400) * W / 400, ((i * 61) % 300) * H / 300, W * 0.012, H * 0.016); } return c; };
+    const big = mk(2400, 1800), pv = U.canvas(800, 600); { const x = pv.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(big, 0, 0, 800, 600); }
+    for (const fx of ['crystal', 'ascii', 'pixel', 'mosaic', 'bars']) {
+      if (!PX.effects.get(fx)) continue; const op = { fx, s: 0.8, p: fx === 'ascii' ? { a: 1 } : undefined }, B = PX.effects.runSimple(big, op), S = PX.effects.runSimple(pv, op), f = U.fit(B, 80), g = U.fit(S, 80);
+      const d = diff(f, g).mean; ok(d < 6, `${fx}: превью и экспорт расходятся на ${d.toFixed(1)}`);
+    }
+  });
+  await test('Эффекты: «Пыль и царапины» повторяется в точности; дата — шрифтом из приложения', async () => {
+    const c = fxPic(), id = PX.effects.list.find((e) => e.name === 'Пыль и царапины').id, a = PX.effects.runSimple(c, { fx: id, s: 0.9 }), b = PX.effects.runSimple(c, { fx: id, s: 0.9 }); ok(diff(a, b).mx === 0, 'пыль повторяется');
+    const used = [...PXText.used({ ops: [{ type: 'effect', fx: 'datestamp', s: 1 }], layers: [] })], f = used[0]; ok(used.length === 1, 'шрифт даты в списке нужных: ' + used);
+    await PXText.ensure(used); ok(PXText.isLoaded(f), 'шрифт даты загружен: ' + f);
+  });
+  await test('Эффекты: тяжёлый эффект при перетаскивании ползунка — в уменьшенном масштабе, по отпусканию — полное превью', async () => {
+    await A.openBlob(await jpeg(2400, 1800), 'effects', 'тяжёлый'); await settle(); const full = E.P.S.sx, P = A.pipe, pv = P.preview, s0 = E.fxScale;
+    click('[data-act="effcat"][data-v="blur"]'); click('[data-act="eff"][data-v="blur"]'); await settle();
+    P.preview = function (...a) { const t = performance.now(), r = pv.apply(this, a); while (performance.now() - t < 260) { /* медленный телефон */ } return r; };
+    try {
+      E.fxScale = 0; for (let i = 0; i < 4; i++) { input('[data-in="effp:s"]', 40 + i * 5); await frame(); await frame(); }
+      ok(E.fxScale > 0 && E.fxScale < 0.5, 'масштаб подобран по времени кадра: ' + E.fxScale); ok(E.P.S.sx < full * 0.45, `кадр при перетаскивании ${E.P.S.sx.toFixed(3)} из ${full.toFixed(3)}`);
+      $('[data-in="effp:s"]').dispatchEvent(new Event('change', { bubbles: true })); await waitFor(() => Math.abs(E.P.S.sx - full) < 1e-9, 1000, 'полное превью сразу по отпусканию');
+    } finally { P.preview = pv; E.fxScale = s0; }
+    click('#t-no');
+  });
+  await test('Рецепт: шаги эффектов с непрозрачностью и маской переносятся, мозаика-цензура остаётся у своего фото', () => {
+    const d = D.newDoc(); d.ops = [{ id: 'f1', type: 'effect', fx: 'filter', lut: 'noir', s: 0.6, opacity: 0.4, mask: { mode: 'only', strokes: [{ pts: [[0.2, 0.2]], w: 0.1, e: 0 }] } }, { id: 'c1', type: 'effect', tool: 'mosaic', fx: 'pixel', s: 0.4, mask: { mode: 'only', strokes: [], polys: [] } }];
+    const r = A.recipeFromDoc(d); ok(r.effects.length === 1 && r.effects[0].lut === 'noir' && r.effects[0].opacity === 0.4 && r.effects[0].mask.strokes.length === 1, JSON.stringify(r.effects));
+    const t = D.newDoc(); t.ops = [{ id: 'c2', type: 'effect', tool: 'mosaic', fx: 'pixel', s: 0.4, mask: { mode: 'only', strokes: [], polys: [] } }, { id: 'o', type: 'effect', fx: 'glow', s: 0.5 }];
+    A.applyRecipe(t, r); ok(t.ops.map((o) => o.tool || o.fx).join() === 'mosaic,filter', 'своя мозаика осталась, прежний эффект заменён: ' + t.ops.map((o) => o.tool || o.fx));
+  });
   await test('Превью совпадает с экспортом (уменьшенный экспорт ≈ превью)', async () => {
+    await A.openBlob(await jpeg(1600, 1200), 'filters', 'тест'); await settle();
     withDoc((n) => { heavy(n); n.color.adj.grain = 0; n.ops = n.ops.filter((o) => o.fx !== 'glitch' && o.fx !== 'pixel'); n.layers = []; });
     await A.pipe.idle(); A.renderNow(false);
     const ex = await decode((await A.exportNow({ format: 'png' })).blob), v = $('#view');
@@ -189,6 +421,26 @@
     const head = new Uint8Array(await r.blob.slice(0, 4096).arrayBuffer()), sz = PXExif.jpegSize(head.buffer);
     ok(sz && sz.w === 4032 && sz.h === 3024, 'SOF ' + JSON.stringify(sz)); ok(PXExif.parse(head.buffer).orientation === 1, 'Orientation=1');
   });
+  // Превью 12 Мп — копия ≈2560 px: узкое размытие резкости там ≈0,5 px, в экспорте ≈0,8 px, а порог детализации
+  // смотрит на деталь крупнее px превью. Сила эффекта
+  // (средний |Δ| от фото без него) в превью и в уменьшенном до превью экспорте должна совпадать.
+  await test('Резкость, детализация, шумоподавление: превью ≈ уменьшенный экспорт 12 Мп', async () => {
+    const W = 4032, H = 3024, c = U.canvas(W, H), x = c.getContext('2d'), rnd = U.rng(5);
+    x.fillStyle = '#806850'; x.fillRect(0, 0, W, H);
+    for (let i = 0; i < 60000; i++) { const s = 1 + rnd() * 6; x.fillStyle = `hsl(${Math.round(rnd() * 360)},${Math.round(30 + rnd() * 40)}%,${Math.round(25 + rnd() * 50)}%)`; x.fillRect(rnd() * W, rnd() * H, s, s); }
+    await A.openBlob(await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95)), 'adjust', 'резкость'); await settle(); c.width = 0;
+    const shot = async (adj) => {
+      withDoc((n) => { n.color = { adj, filter: { id: 'none', k: 1 } }; n.ops = []; n.layers = []; n.frame = { type: 'none' }; n.geo = G.defGeo(); });
+      const vv = $('#view'), v = U.canvas(vv.width, vv.height); v.getContext('2d').drawImage(vv, 0, 0);
+      const ex = await decode((await A.exportNow({ format: 'png' })).blob), e = U.canvas(v.width, v.height), ec = e.getContext('2d');
+      ec.imageSmoothingQuality = 'high'; ec.drawImage(ex, 0, 0, v.width, v.height); ex.width = 0; return { v, e };
+    };
+    const b = await shot({});
+    for (const [key, lo, hi] of [['sharpen', 0.85, 1.2], ['refine', 0.85, 1.2], ['denoise', 0.85, 1.15]]) {
+      const r = await shot({ [key]: 1 }), p = diff(r.v, b.v, 1000).mean, q = diff(r.e, b.e, 1000).mean;
+      ok(q / p >= lo && q / p <= hi, `${key}: превью ${p.toFixed(2)}, уменьшенный экспорт ${q.toFixed(2)} (×${(q / p).toFixed(2)})`);
+    }
+  });
   await test('Прозрачный фон → PNG с альфой; JPG заливает белым', async () => {
     await A.openBlob(await jpeg(400, 300), 'filters', 'альфа'); await settle();
     const m = U.canvas(E.src.proxy.width, E.src.proxy.height), mx = m.getContext('2d'); mx.fillStyle = '#000'; mx.fillRect(0, 0, m.width / 2, m.height);
@@ -198,9 +450,47 @@
     const p = await decode((await A.exportNow({ format: 'png' })).blob); ok(px(p, 300, 150)[3] < 10 && px(p, 100, 150)[3] > 245, 'альфа ' + px(p, 300, 150) + ' / ' + px(p, 100, 150));
     const j = await decode((await A.exportNow({ format: 'jpeg' })).blob); const w = px(j, 300, 150); ok(w[0] > 245 && w[1] > 245 && w[2] > 245, 'белый ' + w);
   });
+  await test('Прозрачный исходник (PNG) сохраняется в PNG — и при выборе JPG, с пояснением', async () => {
+    const c = U.canvas(400, 300), x = c.getContext('2d'); x.fillStyle = '#e04020'; x.beginPath(); x.arc(200, 150, 100, 0, 7); x.fill();
+    await A.openBlob(await new Promise((r) => c.toBlob(r, 'image/png')), 'filters', 'прозрачный исходник'); await settle();
+    ok(E.src.hasAlpha && !D.hasAlpha(E.doc), 'прозрачность найдена в самом файле');
+    const f0 = E.prefs.format;
+    try {
+      for (const f of ['auto', 'jpeg']) {
+        E.prefs.format = f; click('#b-save'); await waitFor(() => $('#sv-share'), 15000, 'сохранение ' + f);
+        const r = E.lastExport, p = await decode(r.blob); ok(r.format === 'png' && px(p, 5, 5)[3] === 0 && px(p, 200, 150)[3] === 255, f + ': PNG с прозрачностью');
+        if (f === 'jpeg') ok(/прозрачность/.test($('#sheet').textContent), 'пояснение, почему PNG');
+        click('#sv-close'); ok(!E.lastExport, 'файл отпущен после закрытия листа');
+      }
+    } finally { E.prefs.format = f0; }
+    const o = U.canvas(300, 200); o.getContext('2d').fillRect(0, 0, 300, 200);
+    ok(!(await PXSource.load(await new Promise((r) => o.toBlob(r, 'image/png')))).hasAlpha && !(await PXSource.load(await jpeg(300, 200))).hasAlpha, 'непрозрачные PNG и JPEG — без прозрачности');
+  });
+  await test('Сохранение: лист не закрывается касанием мимо, «Отменить» прерывает, экспорты идут по очереди, чужой файл не подставляется', async () => {
+    await A.openBlob(await jpeg(2400, 1800), 'filters', 'очередь'); await settle();
+    click('#b-save'); ok(E.saving && $('#sv-cancel'), 'идёт сохранение');
+    click('#sheet-bg'); ok(!$('#sheet').classList.contains('hidden') && $('#sv-cancel'), 'касание мимо не закрывает');
+    click('#sv-cancel'); await waitFor(() => !E.saving, 20000, 'отмена');
+    ok($('#sheet').classList.contains('hidden') && !E.lastExport && /отменено/.test($('#toast').textContent), 'лист закрыт, файла нет, об этом сказано');
+    const d1 = D.clone(E.doc), d2 = D.clone(E.doc); d1.color.filter = { id: 'noir', k: 1 }; d2.color.filter = { id: 'golden', k: 1 };
+    const one = (d) => A.pipe.export(d, E.src, E.an, { format: 'png', tile: 512 });
+    const ref1 = await decode((await one(d1)).blob), ref2 = await decode((await one(d2)).blob);
+    const [a1, a2] = await Promise.all([one(d1), one(d2)]);
+    ok(diff(await decode(a1.blob), ref1, 2).over === 0 && diff(await decode(a2.blob), ref2, 2).over === 0, 'одновременные экспорты не смешиваются');
+    click('#b-save');
+    await A.openBlob(await jpeg(300, 200), 'filters', 'другое фото'); await waitFor(() => !E.saving, 30000, 'прежнее сохранение');
+    ok(!$('#sv-share') && !E.lastExport && /прервано/.test($('#toast').textContent), 'файл прежнего фото не предложен, об этом сказано');
+  });
+  await test('Не фото или повреждённый файл — понятная ошибка по-русски', async () => {
+    for (const b of [new Blob([new Uint8Array(4000).fill(7)], { type: 'image/jpeg' }), new Blob(['просто текст'], { type: 'text/plain' })]) {
+      let err = null; try { await PXSource.load(b); } catch (e) { err = e; }
+      ok(err && /не фото или файл повреждён/.test(err.message), 'сообщение: ' + (err && err.message));
+    }
+  });
 
 
   /* ===== этап 2: настройка, обрезка, холст, быстрая правка ===== */
+  section('этап 2: настройка, обрезка, холст, быстрая правка');
   async function palette(W = 1600, H = 1200) {
     // картинка с узнаваемыми областями: красная, синяя, серо-голубая (для пипетки), светлое «небо», тёмные тени
     const c = U.canvas(W, H), x = c.getContext('2d');
@@ -259,6 +549,25 @@
     const ex = await decode((await A.exportNow({ format: 'png' })).blob), v = $('#view'), small = U.canvas(v.width, v.height); small.getContext('2d').drawImage(ex, 0, 0, v.width, v.height);
     const r = diff(small, v, 30); ok(r.mean < 5, 'средняя разница ' + r.mean.toFixed(2)); ok(r.over / r.n < 0.02, 'сильных расхождений ' + r.over);
   });
+  await test('Виньетка: «Размер» и «Мягкость», которые не трогали, рисуются как 50 на ползунках', async () => {
+    cleanDoc(); withDoc((n) => { n.color.adj = { vignette: 0.7 }; }); const a = viewCopy();
+    withDoc((n) => { n.color.adj = { vignette: 0.7, vigSize: 0.5, vigSoft: 0.5 }; }); ok(meanDiff(viewCopy(), a) < 0.01, 'не тронутые = 50: разница ' + meanDiff(viewCopy(), a).toFixed(3));
+    withDoc((n) => { n.color.adj = { vignette: 0.7, vigSize: 0, vigSoft: 0 }; }); ok(meanDiff(viewCopy(), a) > 1, '0 и 0 — другая виньетка');
+  });
+  await test('Рассеянный свет: x/y = 0 и размер 0 — свои значения; режимы «Экран» и «Мягкий свет»', async () => {
+    cleanDoc();
+    const amb = (o) => { withDoc((n) => { n.color.amb = Object.assign({ k: 0.9, x: 0.5, y: 0.3, size: 0.5, color: '#ffd08a' }, o); }); return viewCopy(); };
+    const c = amb({});
+    for (const [o, what] of [[{ x: 0 }, 'x = 0 — свет у левого края'], [{ y: 0 }, 'y = 0 — у верхнего края'], [{ size: 0 }, 'размер 0 — пятно меньше'], [{ mode: 'soft' }, '«Мягкий свет» отличается от «Экрана»']]) {
+      const d = meanDiff(amb(o), c); ok(d > 0.3, `${what}: разница ${d.toFixed(3)}`);
+    }
+    ok(meanDiff(amb({ mode: 'soft' }), base0) > 0.3, '«Мягкий свет» меняет фото');
+    const g0 = E.adjGroup, k0 = E.adjKey; tab('adjust');
+    click('[data-act="adjgrp"][data-v="vibe"]'); click('[data-act="adjkey"][data-v="amb"]');
+    click('[data-act="ambmode"][data-v="soft"]'); ok(E.doc.color.amb.mode === 'soft' && $('[data-act="ambmode"][data-v="soft"]').classList.contains('on'), 'кнопка «Мягкий свет»');
+    click('[data-act="ambmode"][data-v="screen"]'); ok(E.doc.color.amb.mode === 'screen', 'кнопка «Экран»'); A.renderNow(false); ok(meanDiff(viewCopy(), c) < 0.05, '«Экран» — как раньше');
+    click(`[data-act="adjgrp"][data-v="${g0}"]`); if (k0) click(`[data-act="adjkey"][data-v="${k0}"]`);
+  });
   await test('Перспектива: экспорт без швов и в том же размере, поворот сохраняет вид', async () => {
     withDoc((n) => { n.color = { adj: { sharpen: 0.5 }, filter: { id: 'none', k: 1 } }; n.geo = Object.assign(G.defGeo(), { persV: 0.5, persH: -0.3, straighten: 8 }); n.layers = [D.newLayer('text', { x: 0.5, y: 0.4, size: 0.06, rot: 0, scale: 1, text: 'Пер', color: '#fff', font: 0, bold: true })]; });
     ok(meanDiff(viewCopy(), base0) > 1, 'вид изменился');
@@ -280,6 +589,21 @@
     const ex = await A.exportNow({ format: 'jpeg' }); near(ex.width / ex.height, 16 / 9, 0.01, 'экспорт в пропорции');
     click('[data-act="geo-reset"]'); ok(!E.doc.geo.persV && E.doc.geo.straighten === 0);
   });
+  await test('Обрезка: пропорция запоминается при возврате, после поворота — та же форма; «Холст» прямо в «Обрезке»', async () => {
+    withDoc((n) => { n.geo = G.defGeo(); n.frame = { type: 'none', pct: 0.04, color: '#ffffff' }; n.layers = []; });
+    const onTxt = () => ($('#panel [data-act="ratio"].on') || {}).textContent;
+    tab('crop'); click('[data-act="ratio"][data-v="13"]'); click('#t-ok'); tab('crop');
+    const inf = G.info(E.doc.geo, E.src.w, E.src.h); ok(onTxt() === 'Пост', 'выбор «Пост» сохранился: ' + onTxt()); near(E.cratio, 0.8 * inf.ph / inf.pw, 1e-6, 'угол тянется в той же пропорции');
+    click('[data-act="rot-r"]'); ok(onTxt() === '5:4', 'после поворота — 5:4: ' + onTxt());
+    click('[data-act="ratio"][data-v="0"]'); click('#t-ok'); tab('crop'); ok(onTxt() === 'Свободно', 'свободно');
+    click('[data-act="geo-reset"]'); click('[data-act="cropsub"][data-v="canvas"]'); await settle();
+    ok($('#crop').hidden && $$('#panel [data-act="fratio"]').length === 14, 'рамка обрезки скрыта, все пропорции');
+    click('[data-act="fratio"][data-v="1.5"]'); click('[data-act="ffill"][data-v="blur"]'); click('#t-ok');
+    ok(E.doc.frame.type === 'canvas' && Math.abs(E.doc.frame.ratio - 1.5) < 1e-9 && E.doc.frame.fill === 'blur', 'холст 3:2 применён');
+    const ex = await A.exportNow({ format: 'jpeg' }); near(ex.width / ex.height, 1.5, 0.01, 'экспорт 3:2');
+    tab('frame'); ok($('[data-act="fratio"][data-n="3:2"]').classList.contains('on') && $$('#panel [data-act="fratio"]').length === 14, 'в «Рамках» тот же список');
+    click('#t-no'); tab('crop'); click('[data-act="cropsub"][data-v="canvas"]'); click('[data-act="cv-off"]'); click('#t-ok'); ok(E.doc.frame.type === 'none', 'без холста');
+  });
   await test('Холст: 1:1 без обрезки, заливка цветом / градиентом / размытым фото, скругление', async () => {
     tab('frame'); click('[data-act="ftype"][data-v="canvas"]'); click('[data-act="fratio"][data-v="1"]'); A.applyDraft();
     let ex = await A.exportNow({ format: 'png' }); ok(ex.width === 1600 && ex.height === 1600, `${ex.width}x${ex.height}`);
@@ -292,11 +616,12 @@
     const top = px(await decode((await A.exportNow({ format: 'png' })).blob), 800, 20); ok(top[3] === 255, 'холст сверху залит');
     click('[data-act="ftype"][data-v="none"]'); A.applyDraft(); ex = await A.exportNow({ format: 'jpeg' }); ok(ex.height === 1200);
   });
+  // касание ползунка: нажали и отпустили на том же месте (dx — сдвиг пальца к отпусканию)
   await test('Настройка через интерфейс: группы, ползунок, двойной тап — сброс, точки, пипетка, кривые', async () => {
     tab('adjust');
     for (const g of ['basic', 'visual', 'texture', 'vibe', 'color', 'optics']) { click(`[data-act="adjgrp"][data-v="${g}"]`); ok(E.adjGroup === g && $('#panel').innerHTML.length > 50, g); }
     click('[data-act="adjgrp"][data-v="texture"]'); click('[data-act="adjkey"][data-v="structure"]'); input('[data-in="a:structure"]', 60, true); near(E.doc.color.adj.structure, 0.6, 1e-9);
-    const sl = $('[data-in="a:structure"]'); sl.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); sl.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); ok(!E.doc.color.adj.structure, 'двойной тап сбросил');
+    slTap('[data-in="a:structure"]'); slTap('[data-in="a:structure"]'); ok(!E.doc.color.adj.structure, 'двойной тап сбросил');
     // выборочная точка тапом
     click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="points"]'); ok(E.adjMode === 'points');
     const n0 = (E.doc.color.points || []).length; ptr('pointerdown', 0.18, 0.7, 1); ptr('pointerup', 0.18, 0.7, 1);
@@ -312,31 +637,107 @@
     ok(E.doc.color.curves && E.doc.color.curves.rgb.length === 3, 'точка кривой');
     click('[data-act="coltool"][data-v="hsl"]'); click('[data-act="hslsel"][data-v="5"]'); input('[data-in="hsl:1"]', 50, true); near(E.doc.color.hsl.blue[1], 0.5, 1e-9);
     click('[data-act="coltool"][data-v="grade"]'); click('[data-act="gradez"][data-v="hi"]'); input('[data-in="grade:h"]', 180, true); near(E.doc.color.grade.hi.h, 0.5, 1e-9);
-    click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="smart"]'); click('[data-act="smart"][data-v="levels"]'); ok(E.doc.color.smart.mode === 'levels' && Object.keys(E.doc.color.smart.d).length >= 3);
+    click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="smart"]'); click('[data-act="smart"][data-v="levels"]'); ok(E.doc.color.smart.mode === 'levels' && E.doc.color.smart.d.contrast > 0 && 'brightness' in E.doc.color.smart.d, 'уровни: чёрная и белая точки');
     click('[data-act="vistool"][data-v="shine"]'); input('[data-in="x:shine.k"]', 70, true); near(E.doc.color.shine.k, 0.7, 1e-9);
     click('[data-act="adjgrp"][data-v="vibe"]'); click('[data-act="adjkey"][data-v="ray"]'); ok(E.adjMode === 'ray'); ptr('pointerdown', 0.9, 0.1, 1); ptr('pointerup', 0.9, 0.1, 1);
     ok(E.doc.color.ray && E.doc.color.ray.x > 0.8 && E.doc.color.ray.k > 0, 'источник лучей поставлен');
     const ex = await A.exportNow({ format: 'jpeg' }); ok(ex.width === 1600 && ex.height === 1200, 'экспорт в исходном размере');
   });
+  await test('Ползунки: сброс — только два касания одного ползунка (не сдвиги, не разные ползунки); эффект — к своим значениям', async () => {
+    tab('adjust'); click('[data-act="adjgrp"][data-v="texture"]'); click('[data-act="adjkey"][data-v="structure"]'); input('[data-in="a:structure"]', 60, true);
+    slTap('[data-in="a:structure"]', 40); slTap('[data-in="a:structure"]', 40); near(E.doc.color.adj.structure, 0.6, 1e-9, 'два быстрых сдвига — не сброс');
+    const el = $('[data-in="a:structure"]'); el.dispatchEvent(new PointerEvent('pointerdown', slAt(el))); await sleep(380); el.dispatchEvent(new PointerEvent('pointerup', slAt(el)));
+    slTap('[data-in="a:structure"]'); near(E.doc.color.adj.structure, 0.6, 1e-9, 'долгое нажатие — не касание');
+    click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="shine"]'); input('[data-in="x:shine.k"]', 70, true); input('[data-in="x:shine.thr"]', 80, true);
+    slTap('[data-in="x:shine.thr"]'); slTap('[data-in="x:shine.k"]'); near(E.doc.color.shine.k, 0.7, 1e-9, 'касания по разным ползункам'); near(E.doc.color.shine.thr, 0.8, 1e-9);
+    slTap('[data-in="x:shine.thr"]'); slTap('[data-in="x:shine.thr"]'); near(E.doc.color.shine.thr, 0.5, 1e-9, 'порог сброшен к 50');
+    click('#t-ok'); tab('effects'); click('[data-act="effcat"][data-v="mirror"]'); click('[data-act="eff"][data-v="kaleido"]');
+    const op = () => A.cur().ops.find((o) => o.id === E.effDraft);
+    input('[data-in="effp:s"]', 90); slTap('[data-in="effp:s"]'); slTap('[data-in="effp:s"]'); near(op().s, 0.6, 1e-9, 'сила эффекта — к 60, а не к 0');
+    click('[data-act="effp"][data-v="a"]'); input('[data-in="effp:a"]', 11); slTap('[data-in="effp:a"]'); slTap('[data-in="effp:a"]');
+    ok(op().p.a === PX.effects.get('kaleido').params.find((q) => q.id === 'a').def, 'сегменты — к значению рецепта: ' + op().p.a);
+    click('#t-no');
+  });
+  await test('«Умная коррекция»: уровни растягивают на весь диапазон, баланс белого убирает оттенок, локальный контраст — CLAHE без швов', async () => {
+    const c = U.canvas(800, 600), x = c.getContext('2d');
+    for (let i = 0; i < 64; i++) { const l = 95 + ((i * 37) % 64), X = (i % 8) * 100, Y = Math.floor(i / 8) * 75; x.fillStyle = `rgb(${l - 18},${l - 6},${l + 30})`; x.fillRect(X, Y, 100, 75); x.fillStyle = `rgb(${l - 8},${l + 4},${l + 40})`; x.fillRect(X + 30, Y + 20, 40, 30); }
+    await A.openBlob(await new Promise((r) => c.toBlob(r, 'image/png')), 'adjust', 'умная'); await settle();
+    const st = (cv) => { const d = U.ctx(cv).getImageData(0, 0, cv.width, cv.height).data, n = d.length / 4, L = new Float32Array(n); let r = 0, g = 0, b = 0; for (let i = 0; i < n; i++) { r += d[i * 4]; g += d[i * 4 + 1]; b += d[i * 4 + 2]; L[i] = d[i * 4] * 0.2126 + d[i * 4 + 1] * 0.7152 + d[i * 4 + 2] * 0.0722; } L.sort(); return { r: r / n, g: g / n, b: b / n, lo: L[Math.floor(n * 0.005)], hi: L[Math.floor(n * 0.995)] }; };
+    const v0 = viewCopy(), s0 = st(v0);
+    click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="smart"]');
+    click('[data-act="smart"][data-v="levels"]'); A.renderNow(false); const s1 = st(viewCopy());
+    ok(s1.lo <= 10 && s1.hi >= 245, `чёрная и белая точки: ${s0.lo.toFixed(0)}–${s0.hi.toFixed(0)} → ${s1.lo.toFixed(0)}–${s1.hi.toFixed(0)}`);
+    click('[data-act="smart"][data-v="wb"]'); A.renderNow(false); const s2 = st(viewCopy());
+    ok(Math.abs(s2.b - s2.r) < Math.abs(s0.b - s0.r) * 0.1, `синий − красный: ${(s0.b - s0.r).toFixed(1)} → ${(s2.b - s2.r).toFixed(1)}`);
+    // «Локальный контраст» — на вялой мелкой фактуре (на ровных плашках CLAHE и не должен ничего менять)
+    const im = x.createImageData(800, 600), D8 = im.data;
+    for (let Y = 0, i = 0; Y < 600; Y++) for (let X = 0; X < 800; X++, i += 4) { D8[i] = D8[i + 1] = D8[i + 2] = 80 + (70 * X) / 800 + 20 * Math.sin(Y / 90) + 14 * Math.sin(X / 9) * Math.cos(Y / 11); D8[i + 3] = 255; }
+    x.putImageData(im, 0, 0); await A.openBlob(await new Promise((r) => c.toBlob(r, 'image/png')), 'adjust', 'фактура'); await settle(); const w0 = viewCopy();
+    const loc = (cv) => { const d = U.ctx(cv).getImageData(0, 0, cv.width, cv.height).data, W = cv.width, st = Math.round((W * 28) / 800); let s = 0, n = 0; for (let y = 0; y < cv.height; y += 3) for (let q = 0; q + st < W; q += 2) { s += Math.abs(d[(y * W + q) * 4 + 1] - d[(y * W + q + st) * 4 + 1]); n++; } return s / n; };
+    click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="smart"]'); click('[data-act="smart"][data-v="local"]'); A.renderNow(false); const v3 = viewCopy(), k3 = loc(v3) / loc(w0);
+    ok(PX.GL.colorParams(E.doc.color).claheK > 0 && k3 > 1.25 && k3 < 2.2, 'местный контраст вырос в ' + k3.toFixed(2) + ' раза');
+    const a = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
+    ok(diff(a, b, 3).over === 0, 'без швов на тайлах');
+    const sm = U.canvas(v3.width, v3.height); sm.getContext('2d').drawImage(b, 0, 0, sm.width, sm.height); ok(meanDiff(sm, v3) < 4, 'превью ≈ экспорт: ' + meanDiff(sm, v3).toFixed(2));
+  });
   await test('Быстрая правка: экран после выбора фото, переключатели, «Редактировать дальше»', async () => {
     await A.openBlob(await palette(800, 600), 'quick', 'быстро'); await settle();
     ok(E.tab === 'quick' && !$('#tbar').hidden && $('#t-name').textContent === 'Быстрая правка', 'экран быстрой правки с ✕/✓');
+    ok(E.quickSel === null && !$('#panel .prm.on'), 'сначала ничего не выделено');
+    ok(/Редактировать дальше/.test(($('#panel [data-act="quick-done"]') || {}).textContent || ''), 'кнопка «Редактировать дальше»');
+    const rs = $$('#panel [data-act="quick"]').map((b) => b.getBoundingClientRect()); ok(rs.length === 5 && rs[4].right <= innerWidth + 0.5, 'все пять пунктов на экране');
     const v0 = viewCopy();
-    for (const k of ['auto', 'haze', 'bright', 'vivid']) { click(`[data-act="quick"][data-v="${k}"]`); ok(E.doc.color.quick[k] > 0, k); }
+    for (const k of ['auto', 'haze', 'bright', 'vivid']) { click(`[data-act="quick"][data-v="${k}"]`); ok(E.doc.color.quick[k] > 0 && E.quickSel === k, k); }
     input('[data-in="q:vivid"]', 100, true); near(E.doc.color.quick.vivid, 1, 1e-9);
     A.renderNow(false); ok(meanDiff(viewCopy(), v0) > 1, 'фото изменилось');
-    click('[data-act="quick"][data-v="haze"]'); ok(!E.doc.color.quick.haze, 'выключилось');
-    click('#t-ok'); ok(E.tab === null && $('#tbar').hidden && $$('#panel [data-tab]').length === 15, 'сетка всех инструментов');
+    // касание включённого пункта выбирает его для настройки; выключает только повторное касание
+    click('[data-act="quick"][data-v="haze"]'); ok(E.quickSel === 'haze' && E.doc.color.quick.haze > 0 && $('[data-in="q:haze"]'), 'выбор, а не выключение');
+    click('[data-act="quick"][data-v="haze"]'); ok(E.doc.color.quick.haze == null && !$('[data-in="q:haze"]'), 'выключилось');
+    click('[data-act="quick"][data-v="vivid"]'); near(E.doc.color.quick.vivid, 1, 1e-9, 'сила не потерялась'); ok($('[data-in="q:vivid"]') && $('[data-act="quick-done"]'), 'ползунок и «Редактировать дальше» вместе');
+    click('[data-act="quick"][data-v="vivid"]'); ok(E.doc.color.quick.vivid == null, 'живость выключена');
+    click('[data-act="quick"][data-v="vivid"]'); near(E.doc.color.quick.vivid, 1, 1e-9, 'включилась с прежней силой');
+    click('[data-act="quick-done"]'); ok(E.tab === null && $('#tbar').hidden && $$('#panel [data-tab]').length === 15, 'сетка всех инструментов');
+  });
+  await test('Быстрое «Авто» заметно осветляет тёмное фото (+15 уровней и больше), светлое не пересвечивает', async () => {
+    const mk = (l0, l1) => { const c = U.canvas(800, 600), x = c.getContext('2d'), g = x.createLinearGradient(0, 0, 800, 600); g.addColorStop(0, `rgb(${l0},${l0},${l0 + 6})`); g.addColorStop(1, `rgb(${Math.min(255, l1 + 10)},${l1},${l1 - 8})`); x.fillStyle = g; x.fillRect(0, 0, 800, 600);
+      for (let i = 0; i < 40; i++) { x.fillStyle = `hsl(${i * 41},45%,${Math.round((l0 + ((l1 - l0) * (i % 5)) / 4) / 2.55)}%)`; x.fillRect((i * 97) % 760, (i * 59) % 560, 40, 40); }
+      return new Promise((r) => c.toBlob(r, 'image/jpeg', 0.92)); };
+    const mean = (cv) => { const d = U.ctx(cv).getImageData(0, 0, cv.width, cv.height).data; let s = 0, hi = 0; for (let i = 0; i < d.length; i += 4) { const l = d[i] * 0.2126 + d[i + 1] * 0.7152 + d[i + 2] * 0.0722; s += l; if (l > 252) hi++; } return [s / (d.length / 4), hi / (d.length / 4)]; };
+    await A.openBlob(await mk(10, 95), 'quick', 'тёмное'); await settle();
+    const [m0] = mean(viewCopy()); click('[data-act="quick"][data-v="auto"]'); A.renderNow(false); const [m1] = mean(viewCopy());
+    ok(m0 < 70 && m1 - m0 >= 15, `тёмное: ${m0.toFixed(1)} → ${m1.toFixed(1)}`);
+    await A.openBlob(await mk(150, 240), 'quick', 'светлое'); await settle();
+    const [b0] = mean(viewCopy()); click('[data-act="quick"][data-v="auto"]'); A.renderNow(false); const [b1, clip] = mean(viewCopy());
+    ok(b1 <= b0 + 2 && clip < 0.03, `светлое: ${b0.toFixed(1)} → ${b1.toFixed(1)}, пересвет ${(clip * 100).toFixed(1)} %`);
   });
 
 
   /* ===== этап 3: фильтры (3D LUT), избранное, .cube, шаблоны, копирование правок ===== */
+  section('этап 3: фильтры (3D LUT), избранное, .cube, шаблоны, копирование правок');
   await test('Этап 3: библиотека — ≥200 фильтров в ≥12 категориях, ≥60 шаблонов в 8 категориях', () => {
     ok(PXFilters.LIST.length >= 200, 'фильтров ' + PXFilters.LIST.length); ok(PXFilters.CATEGORIES.length >= 12);
     const need = ['Популярное', 'Винтаж', 'Плёнка', 'Зима', 'Тёмные', 'K-beauty / светлые', 'Портрет', 'Еда', 'Город', 'Природа', 'Ч/Б', 'Кино', 'Пастель', 'Ретро'];
     for (const n of need) ok(PXFilters.CATEGORIES.some((c) => c.name === n), 'категория ' + n);
     ok(PXTemplates.LIST.length >= 60, 'шаблонов ' + PXTemplates.LIST.length);
     for (const n of ['Для тебя', 'Зима', 'Праздники', 'Для соцсетей', 'Плёнка', 'Портрет', 'Город', 'Природа']) ok(PXTemplates.CATEGORIES.some((c) => c.name === n), 'категория шаблонов ' + n);
+  });
+  await test('Фильтры различимы на «природных» цветах и на сетке средней насыщенности — нет почти одинаковых пар', () => {
+    const F = PXFilters, nat = [], grid = [];
+    // кожа, губы, волосы, глаза, небо, облака, листва, сухая трава, земля, дерево, бетон, вода, кирпич, снег, тени, света, еда, одежда, цветы — при трёх освещённостях
+    for (const c of [[255, 224, 196], [241, 194, 167], [224, 172, 138], [198, 134, 103], [161, 102, 74], [120, 75, 55], [88, 57, 43], [200, 110, 110], [178, 90, 95], [60, 40, 30], [100, 70, 45], [30, 25, 22], [170, 130, 80], [235, 235, 230], [90, 110, 120],
+      [135, 180, 230], [170, 205, 240], [95, 140, 200], [200, 220, 240], [250, 200, 150], [240, 160, 110], [220, 222, 228], [190, 195, 205], [150, 155, 165], [70, 110, 50], [100, 140, 60], [40, 70, 35], [140, 170, 90], [60, 90, 60], [170, 160, 100], [190, 170, 120],
+      [120, 90, 60], [150, 120, 90], [90, 70, 50], [160, 110, 70], [110, 75, 45], [130, 130, 128], [90, 92, 95], [170, 168, 165], [60, 60, 62], [60, 110, 130], [90, 150, 160], [30, 70, 90], [160, 80, 60], [140, 70, 55], [240, 244, 250], [215, 225, 238],
+      [25, 28, 35], [40, 38, 36], [15, 15, 18], [250, 248, 240], [210, 160, 100], [200, 50, 40], [120, 170, 70], [90, 60, 40], [245, 240, 230], [70, 90, 130], [170, 40, 50], [200, 180, 150], [35, 35, 38], [230, 150, 180], [240, 200, 60], [140, 90, 160]]) for (const k of [0.7, 1, 1.15]) nat.push(c.map((v) => Math.min(1, v / 255 * k)));
+    for (let h = 0; h < 24; h++) for (const s of [0.25, 0.4, 0.55]) for (const v of [0.3, 0.45, 0.6, 0.75]) grid.push(F.hsv2rgb(h / 24, s, v));
+    const run = (set) => F.LIST.map((f) => { const a = new Float32Array(set.length * 3); set.forEach((c, i) => a.set(F.apply(f.R, c), i * 3)); return a; });
+    const A1 = run(nat), A2 = run(grid), ix = new Map(F.LIST.map((f, i) => [f.id, i]));
+    const md = (a, b) => { let s = 0; for (let k = 0; k < a.length; k++) s += Math.abs(a[k] - b[k]); return s / a.length * 255; };
+    // зерно, виньетка и выцветание идут в шейдер, а не в LUT — учитываются отдельно, как в tests/unit/filters.node.js
+    const ex = (i, j) => { const a = F.LIST[i].extras, b = F.LIST[j].extras; return (Math.abs(a.grain - b.grain) + Math.abs(a.vignette - b.vignette) + Math.abs(a.fade - b.fade)) * 0.04 * 255; };
+    const dist = (i, j) => Math.min(md(A1[i], A1[j]), md(A2[i], A2[j])) + ex(i, j);
+    for (const [a, b] of [['win-blizzard', 'city-fog'], ['pop-honey', 'por-caramel'], ['kb-milk', 'kb-cotton'], ['film', 'cin-sequel'], ['city', 'city-glass']]) { const v = dist(ix.get(a), ix.get(b)); ok(v >= 5, `${F.get(a).name} ~ ${F.get(b).name}: ${v.toFixed(2)}/255`); }
+    let mn = 1e9, who = ''; for (let i = 0; i < A1.length; i++) for (let j = i + 1; j < A1.length; j++) { const v = dist(i, j); if (v < mn) { mn = v; who = F.LIST[i].name + ' ~ ' + F.LIST[j].name; } }
+    ok(mn >= 3, `самая близкая пара «${who}»: ${mn.toFixed(2)}/255`);
   });
   await test('LUT в шейдере: тождественный LUT не меняет фото, трилинейная выборка совпадает с рецептом', async () => {
     await A.openBlob(await palette(800, 600), 'filters', 'lut'); await settle();
@@ -407,6 +808,15 @@
       A.setDoc(n); A.renderNow(true); click('#b-undo');
     }
   });
+  await test('Шаблоны — цельные образы: тон + цвет (HSL, цветокоррекция или кривые), часть с эффектом; у «Для соцсетей» — формат', () => {
+    const L = PXTemplates.LIST, colorful = (c) => !!(c.hsl || c.grade || c.curves);
+    const thin = L.filter((t) => Object.keys(t.rec.color.adj).length < 2 || !colorful(t.rec.color));
+    ok(!thin.length, '«фильтр + одна правка»: ' + thin.map((t) => t.name).join(', '));
+    const nfx = L.filter((t) => t.rec.effects.length).length; ok(nfx >= 24, 'с эффектом ' + nfx);
+    for (const t of L) for (const e of t.rec.effects) { const r = PX.effects.get(e.fx); ok(r && !r.needs, t.name + ': эффект ' + e.fx); }
+    ok(L.filter((t) => t.cat === 'social').every((t) => t.rec.frame), '«Для соцсетей»: у каждого холст или рамка');
+    ok(L.filter((t) => t.rec.frame && t.rec.frame.type === 'canvas').length >= 6 && L.filter((t) => t.rec.texts.length).length >= 10, 'форматы и подписи');
+  });
   await test('Шаблоны в интерфейсе: миниатюры на фото, применение, экспорт в исходном размере', async () => {
     tab('templates'); await waitFor(() => $$('#tthumbs canvas').every((cv) => cv.width === 136), 10000, 'миниатюры шаблонов');
     click('[data-act="tcat"][data-v="social"]'); await waitFor(() => $$('#tthumbs canvas').every((cv) => cv.width === 136), 10000, 'миниатюры «Для соцсетей»');
@@ -436,8 +846,87 @@
     near(E.doc.color.adj.warmth, 0.4, 1e-9); near(E.doc.color.hsl.blue[1], 0.3, 1e-9);
     ok(((await PXDB.getPref('clip')) || {}).color.filter.id === 'film-400', 'буфер переживает перезапуск');
   });
+  await test('Шаблоны: лента — «Нет», избранное, «✎ Править», «⋯» у своих; те же категории в галерее', async () => {
+    tab('templates'); click('[data-act="tcat"][data-v="foryou"]'); const card = $('#tthumbs [data-act="tpl"]'), id = card.dataset.v, h0 = E.hist.i;
+    card.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); await sleep(560); card.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); $(`#tthumbs [data-v="${id}"]`).click();
+    ok(E.hist.i === h0, 'долгое нажатие не применило шаблон');
+    ok(E.rprefs.templates.favs.includes(id) && $('[data-act="tcat"][data-v="fav"]'), 'в избранном');
+    click('[data-act="rib-edit"][data-v="templates"]'); click('#sheet [data-re="up"][data-v="city"]'); click('#sheet [data-re="vis"][data-v="winter"]'); click('#sheet [data-re="close"]');
+    const ed = $$('#panel [data-act="tcat"]').map((b) => b.dataset.v); ok(ed[0] === 'fav' && ed[1] === 'mine' && !ed.includes('winter') && ed.indexOf('city') < ed.indexOf('portrait'), 'порядок в редакторе: ' + ed);
+    const t = await A.saveTemplate('С меню'); click('[data-act="tcat"][data-v="mine"]'); ok($(`#tthumbs [data-act="mytpl"][data-v="${t.id}"]`), '⋯ на своём шаблоне');
+    click(`#tthumbs [data-act="mytpl"][data-v="${t.id}"]`); ok($('#tpl-name'), 'меню своего шаблона'); click('[data-mt="close"]');
+    withDoc((n) => { n.color = { adj: { contrast: 0.3 }, filter: { id: 'noir', k: 1 } }; n.ops = [{ id: 'fxn', type: 'effect', fx: 'glow', s: 0.4 }]; n.frame = { type: 'white', pct: 0.05 }; });
+    click('[data-act="tpl-none"]'); ok(E.doc.color.filter.id === 'none' && !Object.keys(E.doc.color.adj).length && !E.doc.ops.some((o) => o.type === 'effect') && E.doc.frame.type === 'none', '«Нет» сбросил стиль');
+    A.renderGallery(); const gal = $$('#tg-cats [data-tgc]').map((b) => b.dataset.tgc); ok(gal.join() === ed.join(), 'в галерее те же категории: ' + gal);
+    click('[data-tgc="mine"]'); ok($(`#tg-grid [data-tgm="${t.id}"]`), '⋯ в галерее'); click(`#tg-grid [data-tgm="${t.id}"]`);
+    $('#tpl-name').value = 'Переименован'; click('[data-mt="rename"]'); await waitFor(() => E.myT.find((x) => x.id === t.id).name === 'Переименован' && $('#tg-grid').textContent.includes('Переименован'), 5000, 'переименован из галереи');
+    await PXDB.deleteTemplate(t.id); E.myT = E.myT.filter((x) => x.id !== t.id); E.rprefs.templates = { favs: [], order: null, hidden: [] }; await PXDB.setPref('ribbons', E.rprefs); A.renderPanel(); click('[data-tgc="foryou"]');
+  });
+  // ровное фото яркости l (0…1) с оттенком cast и пятнами — для «Авто» и «Умной коррекции»
+  const shadeFile = (l, cast = [0, 0, 0], W = 640, H = 480) => {
+    const c = U.canvas(W, H), x = c.getContext('2d'), k = (v) => U.clamp(Math.round(v), 0, 255);
+    for (let i = 0; i < 48; i++) { const v = l * 255 + ((i * 29) % 60) - 30; x.fillStyle = `rgb(${k(v + cast[0])},${k(v + cast[1])},${k(v + cast[2])})`; x.fillRect(((i % 8) * W) / 8, (Math.floor(i / 8) * H) / 6, W / 8 + 1, H / 6 + 1); }
+    return new Promise((r) => c.toBlob(r, 'image/jpeg', 0.92));
+  };
+  // крупные полосы — размытие и пикселизация на них хорошо видны
+  const barsFile = async (W = 800, H = 600) => { const c = U.canvas(W, H), x = c.getContext('2d'); for (let i = 0; i * 16 < W; i++) { x.fillStyle = i % 2 ? '#e8c020' : '#2050c0'; x.fillRect(i * 16, 0, 16, H); } return new File([await new Promise((r) => c.toBlob(r, 'image/png'))], 'bars.png', { type: 'image/png' }); };
+  const part = (a, b, x0, y0, w, h) => { const ca = U.canvas(w, h), cb = U.canvas(w, h); ca.getContext('2d').drawImage(a, x0, y0, w, h, 0, 0, w, h); cb.getContext('2d').drawImage(b, x0, y0, w, h, 0, 0, w, h); return meanDiff(ca, cb); };
+  await test('Вставка правок: «Авто», быстрое «Авто» и «Умная коррекция» считаются по своему фото, точки фото остаются', async () => {
+    await A.openBlob(await shadeFile(0.2, [0, 0, 45]), 'adjust', 'тёмное-источник'); await settle();
+    click('[data-act="adjgrp"][data-v="basic"]'); click('[data-act="autoenh"]');
+    click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="smart"]'); click('[data-act="smart"][data-v="wb"]');
+    withDoc((n) => { n.color.quick = { auto: 0.7, autoD: PX.ai.autoEnhance(E.src.proxy) }; });
+    const dAdj = D.clone(E.doc.color.adj), dWb = E.doc.color.smart.d.warmth; A.copyEdits();
+    await A.openBlob(await shadeFile(0.78), 'adjust', 'светлое-цель'); await settle();
+    withDoc((n) => { n.color.points = [{ x: 0.3, y: 0.3, r: 0.1, b: 0.5, c: 0, s: 0, w: 0, st: 0.5, col: [0.5, 0.5, 0.5] }]; });
+    const own = PX.ai.autoEnhance(E.src.proxy); await A.pasteEdits(); await settle(); const c = E.doc.color;
+    ok(dAdj.exposure > 0 && own.exposure < 0 && Math.abs(c.adj.exposure - own.exposure) < 1e-9, `«Авто»: у источника ${dAdj.exposure.toFixed(2)}, здесь ${c.adj.exposure.toFixed(2)} (своё ${own.exposure.toFixed(2)})`);
+    ok(c.quick && c.quick.auto === 0.7 && Math.abs(c.quick.autoD.exposure - own.exposure) < 1e-9, 'быстрое «Авто» — по этому фото');
+    ok(c.smart.mode === 'wb' && dWb > 0.3 && Math.abs(c.smart.d.warmth) < dWb / 3, `баланс белого: у источника ${dWb.toFixed(2)}, здесь ${c.smart.d.warmth.toFixed(2)}`);
+    ok(c.points && c.points.length === 1, 'точка фото осталась');
+    const v = viewCopy(), d = U.ctx(v).getImageData(0, 0, v.width, v.height).data; let clip = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 250 && d[i + 1] > 250 && d[i + 2] > 250) clip++;
+    ok(clip / (d.length / 4) < 0.05, 'пересвечено ' + ((clip / (d.length / 4)) * 100).toFixed(1) + ' %');
+  });
+  await test('«Портрет (боке)» после вставки правок и своего шаблона: маска человека считается сама, экспорт её ждёт, превью обновляется', async () => {
+    const real = PX.ai.personMask; let calls = 0, t = null;
+    PX.ai.personMask = async (cv) => { calls++; await sleep(400); const m = U.canvas(cv.width, cv.height); m.getContext('2d').fillRect(0, 0, cv.width / 2, cv.height); return m; };
+    try {
+      await A.openBlob(await barsFile(), 'filters', 'боке-источник'); await settle();
+      withDoc((n) => { n.ops = [{ id: 'pb', type: 'effect', fx: 'portrait', s: 1 }]; });
+      await waitFor(() => E.an.personMask && $('#busy').hidden, 5000, 'маска источника'); A.copyEdits(); t = await A.saveTemplate('Боке-тест');
+      for (const how of ['вставка', 'шаблон']) {
+        await A.openBlob(await barsFile(), 'filters', 'боке-' + how); await settle();
+        const ref = await decode((await A.exportNow({ format: 'png' })).blob), v0 = viewCopy(), c0 = calls;
+        if (how === 'вставка') await A.pasteEdits(); else await A.applyTemplate(t.id);
+        const ex = await decode((await A.exportNow({ format: 'png' })).blob); // экспорт ждёт маску
+        ok(calls === c0 + 1 && E.an.personMask, how + ': маска посчитана один раз');
+        const sl = part(ex, ref, 0, 0, 380, 600), bl = part(ex, ref, 420, 0, 380, 600);
+        ok(sl < 3 && bl > 15, `${how}, экспорт: человек резкий (${sl.toFixed(1)}), фон размыт (${bl.toFixed(1)})`);
+        await waitFor(() => $('#busy').hidden, 5000, 'превью'); await settle();
+        const v = viewCopy(), w = v.width, h = v.height, ps = part(v, v0, 0, 0, Math.floor(w * 0.47), h), pb = part(v, v0, Math.ceil(w * 0.53), 0, Math.floor(w * 0.47), h);
+        ok(ps < 3 && pb > 15, `${how}, превью после маски: человек резкий (${ps.toFixed(1)}), фон размыт (${pb.toFixed(1)})`);
+      }
+    } finally { PX.ai.personMask = real; if (t) { await PXDB.deleteTemplate(t.id); E.myT = E.myT.filter((x) => x.id !== t.id); } }
+  });
+  await test('Шаблоны: новый шаблон заменяет текст, рамку и цвета прежнего; свои правки остаются', async () => {
+    await A.openBlob(await jpeg(800, 600), 'templates', 'смена шаблона'); await settle();
+    withDoc((n) => { n.color.adj.exposure = 0.4; n.color.points = [{ x: 0.5, y: 0.5, r: 0.1, b: 0.4, c: 0, s: 0, w: 0, st: 0.5, col: [0.5, 0.5, 0.5] }];
+      n.layers.push(D.newLayer('text', { x: 0.5, y: 0.9, size: 0.05, rot: 0, scale: 1, text: 'Моё', color: '#fff', font: 0 })); });
+    const texts = () => E.doc.layers.filter((l) => l.kind === 'text').map((l) => l.text).join('|'), want = (id) => ['Моё', ...PXTemplates.get(id).rec.texts.map((x) => x.text)].join('|');
+    ok(want('t-stories') !== 'Моё' && want('t-cover') !== 'Моё' && want('t-warm-evening') === 'Моё', 'у шаблонов есть свои тексты');
+    await A.applyTemplate('t-warm-evening'); ok(E.doc.color.filter.id === 'golden' && E.doc.color.adj.vignette === 0.25, 'Тёплый вечер');
+    await A.applyTemplate('t-stories'); ok(E.doc.frame.type === 'canvas' && texts() === want('t-stories') && E.doc.color.filter.id === 'pop-day' && !E.doc.color.adj.vignette, 'Сторис вместо Тёплого вечера: ' + texts());
+    await A.applyTemplate('t-cover'); ok(texts() === want('t-cover') && Math.abs(E.doc.frame.ratio - 16 / 9) < 1e-9 && E.doc.color.filter.id === 'cin-block', 'Обложка вместо Сторис: ' + texts());
+    await A.applyTemplate('t-warm-evening'); ok(texts() === 'Моё' && E.doc.frame.type === 'none' && E.doc.color.filter.id === 'golden', 'Тёплый вечер — без рамки и текста прежнего шаблона: ' + texts());
+    ok(E.doc.color.adj.exposure === 0.4 && E.doc.color.points.length === 1, 'свои правки на месте');
+    const ex = await A.exportNow({ format: 'jpeg' }); ok(ex.width === 800 && ex.height === 600, 'размер фото ' + ex.width + '×' + ex.height);
+    click('#b-undo'); ok(E.doc.color.filter.id === 'cin-block' && texts() === want('t-cover'), '↶ возвращает прежний шаблон');
+    tab('templates'); click('[data-act="tpl-none"]');
+    ok(texts() === 'Моё' && E.doc.frame.type === 'none' && E.doc.color.filter.id === 'none' && !E.doc.color.adj.vignette && E.doc.color.adj.exposure === 0.4 && E.doc.color.points.length === 1, '«Нет» снимает только шаблон: ' + texts() + ' ' + JSON.stringify(E.doc.color));
+  });
 
   /* ===== интерфейс ===== */
+  section('интерфейс');
   await test('Все вкладки открываются без ошибок', async () => {
     await A.openBlob(await jpeg(1600, 1200), 'filters', 'ui'); await settle();
     for (const t of ['crop', 'filters', 'adjust', 'erase', 'effects', 'text', 'draw', 'frame', 'filters']) { tab(t); await settle(); ok(E.tab === t && $('#panel').innerHTML.length > 20, t); }
@@ -457,6 +946,106 @@
     ok($('#panel .tl[data-tab="adjust"]').classList.contains('dot'), 'точка «изменено» на плитке');
     tab('erase'); ok(!$('#panel .pendbar'), 'нет старых кнопок «Применить»'); click('#t-no');
     tab('filters');
+  });
+  /* ----- раскладка экрана: где что находится ----- */
+  const rect = (el) => el.getBoundingClientRect();
+  await test('Раскладка: сетка в 4 столбца внутри панели, низ одной высоты — фото не прыгает между сеткой и инструментами', async () => {
+    tab(null); await settle(); await sleep(50);
+    const cols = getComputedStyle($('#panel .tgrid')).gridTemplateColumns; ok(cols.split(' ').length === 4, 'столбцов: ' + cols);
+    const pr = rect($('#panel')); ok($$('#panel .tl').every((t) => { const r = rect(t); return r.top >= pr.top - 1 && r.bottom <= pr.bottom + 1 && r.height >= 44; }), 'плитки целиком в панели, высотой от 44');
+    const w0 = rect($('#wrap')), st0 = $('#stage').clientHeight;
+    for (const t of ['filters', 'adjust', 'effects', 'text', 'crop', 'draw']) {
+      tab(t); await settle(); await sleep(30);
+      const w = rect($('#wrap')); ok($('#stage').clientHeight === st0, t + ': высота области фото'); near(w.width, w0.width, 1, t + ': ширина фото'); near(w.height, w0.height, 1, t + ': высота фото');
+    }
+    tab('filters');
+  });
+  await test('Раскладка: ряд разделов закреплён, выбранный раздел виден, края рядов и панели подсказывают прокрутку', async () => {
+    tab('adjust'); click('[data-act="adjgrp"][data-v="optics"]'); await settle();
+    const head = $('#panel > .head'); ok(head && head.matches('.segs') && getComputedStyle(head).position === 'sticky', 'ряд разделов закреплён');
+    const hr = rect(head), or = rect($('#panel > .head .sg.on')); ok(or.left >= hr.left - 1 && or.right <= hr.right + 1, 'выбранный раздел виден целиком');
+    if (head.scrollWidth > head.clientWidth + 2) ok(head.classList.contains('fl') || head.classList.contains('fr'), 'край ряда растворён');
+    tab('text'); await settle(); const p = $('#panel');
+    ok(p.scrollHeight > p.clientHeight + 12 && p.classList.contains('more'), 'ниже есть ещё — низ панели растворён');
+    p.scrollTop = p.scrollHeight; await waitFor(() => !p.classList.contains('more'), 3000, 'долистали — край обычный: ' + [p.scrollTop, p.clientHeight, p.scrollHeight]);
+    near(rect($('#panel > .head')).top, rect(p).top, 3, 'разделы остались сверху');
+    p.scrollTop = 0; await sleep(50);
+    // вложенный ряд — вкладками, а не второй строкой таких же кнопок
+    withDoc((n) => { n.layers.push(D.newLayer('text', { x: 0.5, y: 0.5, size: 0.08, rot: 0, scale: 1, text: 'Ряд', color: '#fff', font: 0 })); });
+    E.sel = E.doc.layers[E.doc.layers.length - 1].id; A.renderPanel(); click('[data-act="ttab"][data-v="format"]');
+    ok($$('#panel > .segs.sub').length >= 1 && $$('#panel > .segs.head').length === 1, 'вложенные ряды — вкладки');
+    withDoc((n) => { n.layers.pop(); }); E.sel = null; tab('filters');
+  });
+  await test('Раскладка: несколько ползунков — вкладки и один ползунок, значение на вкладке, выбор не теряется', async () => {
+    tab('adjust'); click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="shine"]');
+    const vis = () => $$('#panel .sgrp > label.sl').filter((l) => getComputedStyle(l).display !== 'none');
+    ok($$('#panel .sgt [data-sgi]').length === 4 && vis().length === 1, 'вкладки и один ползунок');
+    click('#panel .sgt [data-sgi="2"]'); ok(vis().length === 1 && vis()[0].querySelector('input').dataset.in === 'x:shine.rad' && $('#panel .sgt [data-sgi="2"]').classList.contains('on'), 'показан выбранный');
+    input('[data-in="x:shine.rad"]', 70, true); near(E.doc.color.shine.rad, 0.7, 1e-9); ok($('#panel .sgt [data-sgi="2"] b').textContent === '70', 'значение на вкладке');
+    A.renderPanel(); ok(vis()[0].querySelector('input').dataset.in === 'x:shine.rad' && $('#panel .sgt [data-sgi="2"] b').textContent === '70', 'после перерисовки — тот же ползунок');
+    // у выборочной точки подсказка уходит под ползунок
+    click('[data-act="vistool"][data-v="points"]'); const n0 = (E.doc.color.points || []).length; ptr('pointerdown', 0.4, 0.4, 1); ptr('pointerup', 0.4, 0.4, 1);
+    ok(E.doc.color.points.length === n0 + 1, 'точка'); const sg = $('#panel .sgrp'), nt = $('#panel .sgrp > .note');
+    ok(sg && nt && (nt.compareDocumentPosition($('#panel .sgrp > .sgt')) & 2), 'подсказка ниже ползунка');
+    withDoc((n) => { n.color.points.pop(); delete n.color.shine; }); tab('filters');
+  });
+  await test('Раскладка: значки на параметрах, подписи в 2 строки, «Авто» и «Сбросить всё» видны в ряду параметров', async () => {
+    tab('adjust'); click('[data-act="adjgrp"][data-v="basic"]'); await settle();
+    const pr = rect($('#panel'));
+    for (const a of ['autoenh', 'adjreset']) { const b = $(`#panel .scroll [data-act="${a}"]`), r = b && rect(b); ok(r && r.top >= pr.top && r.bottom <= pr.bottom + 1, a + ' виден'); }
+    ok($$('#panel .prm:not(.set):not(.pa) i svg').length >= 8, 'значки параметров');
+    ok($$('#panel .prm.set i').every((i) => /^[+-]?\d+$/.test(i.textContent)), 'у изменённых — значение');
+    click('[data-act="adjgrp"][data-v="texture"]');
+    const sp = $('#panel .prm[data-v="denoise"] span'); ok(sp.textContent.replace(/\u00ad/g, '') === 'Шумоподавление' && sp.scrollHeight <= sp.clientHeight + 1, 'длинная подпись целиком');
+    tab('filters');
+  });
+  await test('Раскладка: кривые крупно поверх фото и исчезают, когда ушли из них', async () => {
+    tab('adjust'); click('[data-act="adjgrp"][data-v="color"]'); click('[data-act="coltool"][data-v="curves"]'); await settle();
+    const cv = $('#curve'), cb = $('#cbox'); ok(cv && cb && cb.contains(cv) && $('#stage').contains(cb) && !cb.hidden, 'кривая на фото');
+    const r = rect(cv); ok(r.height >= Math.min(200, rect($('#wrap')).height * 0.6), 'кривая крупная: ' + Math.round(r.height));
+    ok($('#panel').scrollHeight <= $('#panel').clientHeight + 24, 'панель не листается ради кривой');
+    click('[data-act="coltool"][data-v="hsl"]'); ok(cb.hidden && !$('#curve'), 'другой инструмент — графика нет');
+    click('[data-act="coltool"][data-v="curves"]'); ok(!$('#cbox').hidden); tab(null); ok($('#cbox').hidden, 'сетка — графика нет');
+    tab('filters');
+  });
+  await test('Раскладка: у короткого текста маркеры рамки не наезжают друг на друга', async () => {
+    tab('text'); withDoc((n) => { n.layers.push(D.newLayer('text', { x: 0.5, y: 0.5, size: 0.03, rot: 0, scale: 1, text: 'и', color: '#fff', font: 0 })); });
+    const l = E.doc.layers[E.doc.layers.length - 1]; E.sel = l.id; A.renderNow(false);
+    const H = A.objHandles(l), n = ['del', 'dup', 'rot', 'str'];
+    for (let i = 0; i < 4; i++) for (let j = i + 1; j < 4; j++) ok(Math.hypot(H[n[i]][0] - H[n[j]][0], H[n[i]][1] - H[n[j]][1]) >= 2 * H.r, n[i] + ' и ' + n[j] + ' наезжают');
+    withDoc((d) => { d.layers.pop(); }); E.sel = null; tab('filters');
+  });
+  await test('Раскладка: в обрезке кнопки на фото скрыты, пока палец ведёт по фото — бледнеют', async () => {
+    tab('crop'); await settle(); ok(getComputedStyle($('.ovl.l')).visibility === 'hidden' && getComputedStyle($('.ovl.r')).visibility === 'hidden', 'углы рамки свободны');
+    tab('draw'); await settle(); ok(getComputedStyle($('.ovl.l')).visibility === 'visible', 'в других — видны');
+    ptr('pointerdown', 0.5, 0.5, 1); ok(!$('#editor').classList.contains('painting'), 'простое касание не трогает');
+    ptr('pointermove', 0.6, 0.55, 1); ok($('#editor').classList.contains('painting') && getComputedStyle($('#b-layers')).pointerEvents === 'none', 'ведём — бледнеют');
+    ptr('pointerup', 0.6, 0.55, 1); ok(!$('#editor').classList.contains('painting'), 'отпустили — вернулись');
+    click('#t-no'); tab('filters');
+  });
+  await test('Раскладка: подсказки над панелью, поля 16 px и тёмный список, касание не меньше 44 px', async () => {
+    tab('adjust'); click('[data-act="adjgrp"][data-v="basic"]'); const keep = D.clone(E.doc);
+    click('[data-act="autoenh"]'); await sleep(30);
+    const t = $('#toast'), tr = rect(t); ok(!t.classList.contains('hidden') && tr.bottom <= rect($('#panel')).top + 1 && tr.top >= rect($('#editor .top')).bottom, 'подсказка над панелью: ' + Math.round(tr.top) + '…' + Math.round(tr.bottom));
+    t.classList.add('hidden'); A.setDoc(keep);
+    const s = document.createElement('select'), tx = document.createElement('textarea'); tx.className = 'tin'; $('#panel').append(s, tx);
+    const cs = getComputedStyle(s); ok(cs.fontSize === '16px' && getComputedStyle(tx).fontSize === '16px', 'шрифт полей 16 px — iOS не приближает страницу');
+    ok((cs.appearance || cs.webkitAppearance) === 'none' && cs.backgroundColor !== 'rgb(255, 255, 255)', 'список свой, тёмный'); s.remove(); tx.remove();
+    const small = [];
+    for (const g of ['basic', 'color']) {
+      click(`[data-act="adjgrp"][data-v="${g}"]`);
+      for (const b of $$('#editor .top button, #editor .ovl .fab, #panel .sg, #panel .chip, #panel .prm i, #panel .sw, #panel .sgt button, #tbar button')) { const r = rect(b); if (b.offsetParent && (r.width < 43.5 || r.height < 43.5)) small.push((b.id || b.className || b.tagName) + ' ' + Math.round(r.width) + '×' + Math.round(r.height)); }
+    }
+    ok(!small.length, 'мелкие: ' + small.join(', ')); tab('filters');
+  });
+  await test('Раскладка: в установленном приложении нет подсказки «На экран Домой»; значок тёмный с салатовым знаком', async () => {
+    const h = $('.hint'), had = document.documentElement.classList.contains('sa');
+    document.documentElement.classList.add('sa'); ok(h && getComputedStyle(h).display === 'none', 'подсказка скрыта'); if (!had) document.documentElement.classList.remove('sa');
+    const im = new Image(); im.src = 'icon-192.png'; await im.decode();
+    const c = U.canvas(192, 192), x = c.getContext('2d'); x.drawImage(im, 0, 0); const d = x.getImageData(0, 0, 192, 192).data;
+    ok(d[3] === 255 && d[0] < 40 && d[1] < 40 && d[2] < 40, 'угол тёмный и непрозрачный: ' + Array.from(d.slice(0, 4)));
+    let lime = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 170 && d[i + 1] > 210 && d[i + 2] < 110) lime++;
+    ok(lime > 192 * 192 * 0.05, 'салатовый знак: ' + lime);
   });
   await test('Фильтр и настройка: черновик, коммит, отмена и возврат', async () => {
     click('[data-act="fcat"][data-v="bw"]'); click('[data-act="filter"][data-v="bw"]'); ok(E.doc.color.filter.id === 'bw');
@@ -502,6 +1091,7 @@
   });
   await test('Слои: видимость, дублировать, объединить вниз и все, перетаскивание', async () => {
     click('#b-layers'); await sleep(30); const n = E.doc.layers.length; ok($$('.lrow').length === n, 'строк ' + $$('.lrow').length);
+    ok($$('.lrow [data-lact="vis"] svg, .lrow [data-lact="lock"] svg').length === 2 * n && /перетащите/.test($('#sheet .note').textContent), 'значки глаза и замка, подсказка про ≡');
     const top = E.doc.layers[n - 1].id;
     click(`[data-lact="vis"][data-id="${top}"]`); ok(!D.findLayer(E.doc, top).layer.visible); click(`[data-lact="vis"][data-id="${top}"]`);
     click(`[data-pick="${top}"]`); click('[data-lact="dup"]'); ok(E.doc.layers.length === n + 1, 'дубль');
@@ -527,6 +1117,7 @@
   });
 
   /* ===== Удаление (PatchMatch), палочка, штамп, заплатка, мозаика, пластика ===== */
+  section('Удаление (PatchMatch), палочка, штамп, заплатка, мозаика, пластика');
   // полосы 20 px (синие/жёлтые) и красный круг посередине — его и убираем
   const stripesPic = (W, H, dot = true) => { const c = U.canvas(W, H), x = c.getContext('2d'); for (let i = 0; i * 20 < W; i++) { x.fillStyle = i % 2 ? '#e8c020' : '#2050c0'; x.fillRect(i * 20, 0, 20, H); } if (dot) { x.fillStyle = '#ff0000'; x.beginPath(); x.arc(W / 2, H / 2, W * 0.07, 0, 7); x.fill(); } return c; };
   const isRed = (p) => p[0] > 180 && p[1] < 90 && p[2] < 90;
@@ -555,6 +1146,13 @@
     ptr('pointerdown', 0.5, 0.5, 4); ptr('pointerup', 0.5, 0.5, 4); ok(E.rmWand.length === 1 && E.rmSel && E.rmSel.area > 0.005, 'выделение на экране');
     click('[data-act="rmwand-do"]'); await waitFor(() => E.doc.ops.some((o) => o.type === 'erase' && o.wand) && $('#busy').hidden, 15000, 'удаление выделенного');
     ok(!isRed(px($('#view'), $('#view').width / 2, $('#view').height / 2)), 'на превью убрано');
+  });
+  await test('Удаление: кнопка «Человек» в «Палочке» выделяет и убирает человека', async () => {
+    withDoc((n) => { n.ops = []; }); const p = E.src.proxy, m = U.canvas(p.width, p.height), x = m.getContext('2d'); x.fillStyle = '#fff'; x.beginPath(); x.arc(p.width / 2, p.height / 2, p.width * 62 / 800, 0, 7); x.fill(); E.an.personMask = m;
+    click('[data-act="rmmode"][data-v="wand"]'); click('[data-act="rmperson"]'); await waitFor(() => E.rmPerson && E.rmSel && E.rmSel.area > 0.005, 5000, 'человек выделен');
+    click('[data-act="rmperson"]'); await waitFor(() => !E.rmPerson, 5000, 'второе касание снимает выделение'); ok(!(E.rmSel && E.rmSel.area > 0.0005), 'выделение снято'); click('[data-act="rmperson"]'); await waitFor(() => E.rmPerson, 5000, 'снова выделен');
+    click('[data-act="rmwand-do"]'); await waitFor(() => E.doc.ops.some((o) => o.type === 'erase') && $('#busy').hidden, 15000, 'удаление');
+    ok(!isRed(px($('#view'), $('#view').width / 2, $('#view').height / 2)), 'на превью убрано'); const ex = await decode((await A.exportNow({ format: 'png' })).blob); ok(!isRed(px(ex, 400, 300)), 'в файле убрано'); E.an.personMask = null; withDoc((n) => { n.ops = []; });
   });
   await test('Точечное восстановление тапом', async () => {
     withDoc((n) => { n.ops = []; }); click('[data-act="rmmode"][data-v="spot"]'); input('[data-in="esize"]', 15);
@@ -609,11 +1207,21 @@
     ok(E.doc.ops.some((o) => o.type === 'liquify'), 'пластика применена');
   });
   /* ===== Этап 6: вырезка, фон, наложение, фигуры ===== */
+  section('Этап 6: вырезка, фон, наложение, фигуры');
   // синий фон с шумом и жёлтый круг (r = 150) в центре 800×600
   const circlePic = () => { const c = U.canvas(800, 600), x = c.getContext('2d'); x.fillStyle = '#2050c0'; x.fillRect(0, 0, 800, 600); const r = U.rng(5); for (let i = 0; i < 300; i++) { x.fillStyle = `rgba(0,0,40,${r() * 0.15})`; x.fillRect(r() * 800, r() * 600, 6, 6); } x.fillStyle = '#f0c020'; x.beginPath(); x.arc(400, 300, 150, 0, 7); x.fill(); return c; };
   const seamless = async (thr = 3) => { const a = await decode((await A.exportNow({ format: 'png', tile: 200 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob), r = diff(a, b, thr); return { a, b, r }; };
   const yellowish = (p) => p[0] > 180 && p[1] > 140 && p[2] < 90;
   const fakePhoto = async (c1, c2) => { const g = U.canvas(600, 400), x = g.getContext('2d'), gr = x.createLinearGradient(0, 0, 600, 0); gr.addColorStop(0, c1); gr.addColorStop(1, c2); x.fillStyle = gr; x.fillRect(0, 0, 600, 400); return new File([await pngOf(g)], 'p.png', { type: 'image/png' }); };
+  // маска человека без нейросети: рисуем её сами
+  const fakePerson = (draw) => { const p = E.src.proxy, m = U.canvas(p.width, p.height), x = m.getContext('2d'); x.fillStyle = '#fff'; draw(x, p.width, p.height); E.an.personMask = m; return m; };
+  await test('Вырезка «Авто»: человек выделяется сам, ✓ — слой с человеком', async () => {
+    await A.openBlob(await pngOf(circlePic()), 'cutout', 'вырезка авто'); await settle(); fakePerson((x, w, h) => { x.beginPath(); x.arc(w / 2, h / 2, w * 150 / 800, 0, 7); x.fill(); });
+    click('[data-act="cuttool"][data-v="auto"]'); const want = Math.PI * 150 * 150 / (800 * 600); await waitFor(() => E.cut.area > 0, 5000, 'выделение');
+    ok(Math.abs(E.cut.area - want) / want < 0.05, `площадь ${E.cut.area.toFixed(4)} ≈ ${want.toFixed(4)}`); ok(/↶ Мазок/.test($('[data-act="cut-undo"]').textContent), 'кнопка отмены подписана');
+    click('[data-act="cut-undo"]'); ok(E.cut.area === 0, '↶ вернул пустое выделение'); click('[data-act="cuttool"][data-v="auto"]'); await waitFor(() => E.cut.area > 0, 5000, 'выделение снова');
+    await A.toolOk(); const l = E.doc.layers.find((x) => x.kind === 'cut'); ok(l && Math.abs(l.cx - 0.5) < 0.01 && Math.abs(l.bw - 0.375) < 0.02, 'слой вырезки'); E.an.personMask = null;
+  });
   await test('Вырезка: «Быстро» выделяет объект по цвету, ✓ — новый слой, PNG только с объектом', async () => {
     await A.openBlob(await pngOf(circlePic()), 'cutout', 'вырезка'); await settle(); click('[data-act="cuttool"][data-v="quick"]');
     ptr('pointerdown', 0.5, 0.5, 3); ptr('pointerup', 0.5, 0.5, 3);
@@ -749,7 +1357,134 @@
     click('[data-act="rmmode"][data-v="brush"]');
     tab('reshape'); ok($$('#panel [data-act="liqtool"]').length === 6, 'шесть инструментов пластики'); A.toolNo();
   });
+  /* ===== Перепроверка A4: полное разрешение (удаление, вырезка, текстуры фона, наложенные фото) и мелочи панелей ===== */
+  section('Перепроверка A4: полное разрешение (удаление, вырезка, текстуры фона, наложенные фото) и мелочи панелей');
+  // шумовая «фактура» 2×2 px (как песок или листва) и красный круг r посередине
+  const noisePic = (W, H, r, seed = 3) => {
+    const c = U.canvas(W, H), x = c.getContext('2d'), id = x.createImageData(W, H), d = id.data, rnd = U.rng(seed);
+    for (let y = 0; y < H; y += 2) for (let X = 0; X < W; X += 2) { const v = 70 + rnd() * 110; for (const o of [0, 1, W, W + 1]) { const i = (y * W + X + o) * 4; if (i < d.length) { d[i] = v * 0.8; d[i + 1] = v; d[i + 2] = v * 0.6 + 30; d[i + 3] = 255; } } }
+    x.putImageData(id, 0, 0); x.fillStyle = '#ff0000'; x.beginPath(); x.arc(W / 2, H / 2, r, 0, 7); x.fill(); return c;
+  };
+  const jpegOf = (c) => new Promise((r) => c.toBlob(r, 'image/jpeg', 0.95));
+  const hfG = (c, x0, y0, n = 300) => { const g = U.ctx(c).getImageData(Math.round(x0), Math.round(y0), n, n).data; let s = 0; for (let y = 0; y < n; y++) for (let x = 0; x < n - 1; x++) { const i = (y * n + x) * 4; s += Math.abs(g[i + 1] - g[i + 5]); } return s / (n * (n - 1)); };
+  // альфа по 8 лучам через край круга (cx, cy, R): худшая ширина 10–90 %, «чужие» пиксели снаружи и дыры внутри
+  const alphaRays = (c, cx, cy, R) => {
+    const d = U.ctx(c).getImageData(0, 0, c.width, c.height).data; let wmax = 0, out = 0, hole = 0;
+    for (let k = 0; k < 8; k++) {
+      const a = k * Math.PI / 4 + 0.13, dx = Math.cos(a), dy = Math.sin(a), al = [];
+      for (let t = -30; t <= 30; t++) { const X = Math.round(cx + dx * (R + t)), Y = Math.round(cy + dy * (R + t)), v = d[(Y * c.width + X) * 4 + 3]; al.push(v); if (t >= 3 && v > 25) out++; if (t <= -3 && v < 230) hole++; }
+      const i10 = al.findIndex((v) => v < 230), i90 = al.findIndex((v) => v < 26); wmax = Math.max(wmax, i90 - i10 + 1);
+    }
+    return { wmax, out, hole };
+  };
+  await test('Удаление на 12 Мп: заливка большой дыры резкая (точные пиксели полного кадра), без швов', async () => {
+    const W = 4032, H = 3024; await A.openBlob(await jpegOf(noisePic(W, H, W * 0.1)), 'erase', 'резкость'); await settle();
+    withDoc((n) => { n.ops = [{ id: 'rmB', type: 'erase', strokes: [{ pts: [[0.5, 0.5], [0.5001, 0.5]], w: 0.22 }] }]; });
+    await A.pipe.idle();
+    const ex = await decode((await A.exportNow({ format: 'jpeg', quality: 100 })).blob);
+    const hole = hfG(ex, W / 2 - 150, H / 2 - 150), out = hfG(ex, 300, 300); ok(hole > out * 0.7, `резкость заливки ${hole.toFixed(1)} ≥ 0.7 × ${out.toFixed(1)} (было ≈ 0.6×)`);
+    let red = 0; const g = U.ctx(ex).getImageData(W / 2 - 400, H / 2 - 400, 800, 800).data; for (let i = 0; i < g.length; i += 16) if (isRed([g[i], g[i + 1], g[i + 2]])) red++; ok(!red, 'красного осталось ' + red);
+    // нарезка на тайлы не влияет: блоки источника — в координатах кадра
+    const t = await decode((await A.exportNow({ format: 'jpeg', quality: 100, tile: 512 })).blob), a = U.crop(t, W / 2 - 600, H / 2 - 600, 1200, 1200), b = U.crop(ex, W / 2 - 600, H / 2 - 600, 1200, 1200);
+    ok(diff(a, b, 3).over / (1200 * 1200 * 3) < 0.001, 'тайлы 512 = тайлы по умолчанию');
+  });
+  await test('Удаление на 12 Мп: тонкие прямые (вертикальная и наклонная) продолжаются сквозь дыру, без «эха»', async () => {
+    const W = 4032, H = 3024, c = U.canvas(W, H), x = c.getContext('2d'), R = W * 0.06, cx2 = W * 0.7, cy = H / 2, k = 1 / Math.tan(Math.PI / 3);
+    x.fillStyle = '#ebebeb'; x.fillRect(0, 0, W, H); x.strokeStyle = '#141414'; x.lineWidth = 3;
+    x.beginPath(); x.moveTo(W * 0.3, 0); x.lineTo(W * 0.3, H); x.moveTo(cx2 - cy * k, 0); x.lineTo(cx2 + cy * k, H); x.stroke();
+    x.fillStyle = '#ff0000'; for (const X of [W * 0.3, cx2]) { x.beginPath(); x.arc(X, cy, R, 0, 7); x.fill(); }
+    await A.openBlob(await jpegOf(c), 'erase', 'линии'); await settle(); c.width = c.height = 0;
+    withDoc((n) => { n.ops = [0.3, 0.7].map((u, i) => ({ id: 'rmL' + i, type: 'erase', strokes: [{ pts: [[u, 0.5], [u + 0.0001, 0.5]], w: 0.13 }] })); });
+    await A.pipe.idle();
+    const ex = await decode((await A.exportNow({ format: 'png' })).blob), d = U.ctx(ex).getImageData(0, 0, W, H).data, dark = (X, Y) => d[(Y * W + X) * 4] < 110;
+    for (const [nm, x0, slope] of [['вертикальная', W * 0.3, 0], ['наклонная', cx2, k]]) {
+      let rows = 0, hit = 0, stray = 0;
+      for (let Y = Math.round(cy - R * 0.95); Y < cy + R * 0.95; Y += 3) {
+        const X0 = Math.round(x0 + (Y - cy) * slope); rows++; let h = false; for (let o = -4; o <= 4 && !h; o++) h = dark(X0 + o, Y); if (h) hit++;
+        for (let o = 10; o < R * 0.8; o += 2) if (dark(X0 + o, Y) || dark(X0 - o, Y)) stray++;
+      }
+      ok(hit / rows > 0.95 && stray < rows * 0.05, `${nm}: линия в ${hit}/${rows} строк дыры, лишних тёмных ${stray}`);
+    }
+    let red = 0; for (let i = 0; i < d.length; i += 64) if (isRed([d[i], d[i + 1], d[i + 2]])) red++; ok(!red, 'красного осталось ' + red);
+  });
+  await test('Вырезка «Быстро» на 12 Мп: край 10–90 % ≤ 3 px, без кольца старого фона (PNG и слой)', async () => {
+    const W = 4032, H = 3024, R = W * 0.15; await A.openBlob(await jpegOf(noisePic(W, H, R, 5)), 'cutout', 'край'); await settle();
+    click('[data-act="cuttool"][data-v="quick"]'); ptr('pointerdown', 0.5, 0.5, 3); ptr('pointerup', 0.5, 0.5, 3);
+    const want = Math.PI * R * R / (W * H); ok(Math.abs(E.cut.area - want) / want < 0.03, `площадь ${E.cut.area.toFixed(4)} ≈ ${want.toFixed(4)}`);
+    click('[data-act="cut-png"]'); await waitFor(() => $('#sv-share'), 60000, 'PNG');
+    let r = alphaRays(await decode(E.lastExport.blob), W / 2, H / 2, R); click('#sv-close');
+    ok(r.wmax <= 3 && !r.out && !r.hole, `PNG: край ${r.wmax} px, снаружи с альфой > 10 %: ${r.out}, дыр внутри: ${r.hole}`);
+    await A.toolOk(); const em = await PXAssets.addMask(U.canvas(64, 48)); // пустая маска: фон прозрачный целиком — видна только вырезка-слой
+    withDoc((n) => { n.layers.find((l) => l.kind === 'cut').x = 0.3; n.ops = [{ id: 'bgT', type: 'bg', mode: 'transparent', mask: em }]; });
+    r = alphaRays(await decode((await A.exportNow({ format: 'png' })).blob), W * 0.3, H / 2, R);
+    ok(r.wmax <= 3 && !r.out && !r.hole, `слой: край ${r.wmax} px, снаружи: ${r.out}, дыр: ${r.hole}`);
+    ok(PXMask.quick(new Uint8ClampedArray(64 * 64 * 4).fill(255), 64, 64, [[32, 32]], 0.2).every((v) => v === 255), 'сплошное выделение без серого края внутри кадра');
+  });
+  await test('Фон-текстуры: на экспорте рисуются в полном разрешении по тайлу — резкие, без швов, как превью', async () => {
+    const reg = (id, ox, oy, w, h) => { const c = U.canvas(w, h); PXBg.drawTex(c.getContext('2d'), id, { ox, oy, fw: 8064, fh: 6048 }, true); return c; };
+    for (const t of PXBg.TEX) { const a = reg(t.id, 1000, 800, 300, 200), b = U.crop(reg(t.id, 900, 700, 500, 400), 100, 100, 300, 200), r = diff(a, b, 2); ok(r.over === 0, `${t.id}: участок зависит от нарезки (${r.over}, макс ${r.mx})`); }
+    const col = (c, x) => { const d = U.ctx(c).getImageData(x, 0, 1, c.height).data, g = []; for (let i = 0; i < d.length; i += 4) g.push(d[i + 1]); return g; };
+    // ширина каждого перепада: сколько px окна ±6 вокруг пересечения середины лежат между 10 и 90 % его размаха
+    const widths = (g) => { const mid = (Math.min(...g) + Math.max(...g)) / 2, w = []; for (let i = 6; i < g.length - 6; i++) if ((g[i - 1] - mid) * (g[i] - mid) < 0) { const q = g.slice(i - 6, i + 6), lo = Math.min(...q), hi = Math.max(...q); if (hi - lo >= 40) w.push(q.filter((v) => v > lo + (hi - lo) * 0.1 && v < lo + (hi - lo) * 0.9).length); } return w; };
+    const wb = widths(col(reg('brick', 0, 0, 400, 900), 150)); ok(wb.length >= 2 && Math.max(...wb) <= 2, 'шов кирпича ≤ 2 px: ' + wb);
+    // превью (копия ≤ 2048) ≈ уменьшенный полный рисунок
+    const sm = U.canvas(126, 94); sm.getContext('2d').drawImage(reg('marbleW', 0, 0, 1008, 756), 0, 0, 126, 94);
+    const pv = U.canvas(126, 94); pv.getContext('2d').drawImage(PXBg.texture('marbleW', 8064 / 6048), 0, 0, 256, 192, 0, 0, 126, 94); ok(diff(sm, pv, 24).over / (126 * 94 * 3) < 0.05, 'превью ≈ экспорт');
+    // узор не меняется от версии к версии, иначе у сохранённых проектов «перетасуется» мрамор и облака
+    const PAT = { marbleG: [[35, 78, 67], [46, 88, 77], [17, 63, 52]], wood: [[188, 135, 84], [144, 95, 55], [152, 103, 60]], clouds: [[172, 208, 244], [143, 192, 243], [170, 209, 250]], sand: [[230, 209, 167], [229, 207, 164], [201, 173, 122]] };
+    for (const id in PAT) [[200, 300], [1000, 700], [1800, 1200]].forEach(([x, y], i) => { const p = px(PXBg.texture(id, 4 / 3), x, y); ok(PAT[id][i].every((v, k) => Math.abs(v - p[k]) <= 2), `${id}: узор изменился в точке ${x},${y}: ${p}`); });
+    // в конвейере: фон-текстура на экспорте = drawTex в полном разрешении
+    await A.openBlob(await pngOf(circlePic()), 'filters', 'текстура'); await settle();
+    const pm = U.canvas(E.src.proxy.width, E.src.proxy.height); pm.getContext('2d').fillRect(0, 0, pm.width / 2, pm.height); E.an.personMask = pm;
+    withDoc((n) => { n.ops = [{ id: 'bgX', type: 'bg', mode: 'texture', tex: 'brick' }]; });
+    const ex = await decode((await A.exportNow({ format: 'png', tile: 200 })).blob), want = U.canvas(800, 600); PXBg.drawTex(want.getContext('2d'), 'brick', { ox: 0, oy: 0, fw: 800, fh: 600 }, true);
+    ok(diff(U.crop(ex, 500, 0, 300, 600), U.crop(want, 500, 0, 300, 600), 3).over === 0, 'фон — та же текстура в полном разрешении');
+    E.an.personMask = null;
+  });
+  await test('Наложенное фото хранится без пережатия и на экспорте берётся в полном размере (> 4096 px)', async () => {
+    const c = U.canvas(4800, 3000), x = c.getContext('2d'), g = x.createLinearGradient(0, 0, 4800, 0); g.addColorStop(0, '#102030'); g.addColorStop(1, '#f0e0d0'); x.fillStyle = g; x.fillRect(0, 0, 4800, 3000);
+    const blob = await jpegOf(c); c.width = c.height = 0;
+    const id = await PXAssets.addPhoto(blob), a = PXAssets.get(id); ok(a.w === 4800 && a.h === 3000 && a.blob === blob, `хранится как есть: ${a.w}×${a.h}`);
+    ok(Math.max(a.prev.width, a.prev.height) === 2048, 'превью 2048');
+    await PXAssets.prepareFull([id]); const f = PXAssets.img(id, true); ok(f && f.width === 4800 && f.height === 3000, 'на экспорте — 4800×3000'); PXAssets.releaseFull();
+  });
+  await test('Фон «Размытие»: сила задаётся и до кнопки, кнопка её не сбрасывает', async () => {
+    await A.openBlob(await pngOf(circlePic()), 'cutout', 'размытие-фона'); await settle(); click('[data-act="cuttool"][data-v="quick"]'); ptr('pointerdown', 0.5, 0.5, 3); ptr('pointerup', 0.5, 0.5, 3); await A.toolOk();
+    tab('bg'); click('[data-act="bgcat"][data-v="blur"]'); input('[data-in="bgk"]', 90, true);
+    await waitFor(() => { const o = E.doc.ops.find((x) => x.type === 'bg'); return o && o.mode === 'blur' && $('#busy').hidden; }, 15000, 'ползунок включил размытие');
+    near(E.doc.ops.find((x) => x.type === 'bg').k, 0.9, 1e-6, 'сила с ползунка');
+    click('[data-act="bgcat"][data-v="color"]'); click('[data-act="bgcolor"]'); await waitFor(() => E.doc.ops.find((x) => x.type === 'bg').mode === 'color' && $('#busy').hidden, 15000, 'цвет');
+    click('[data-act="bgcat"][data-v="blur"]'); ok(+$('[data-in="bgk"]').value === 90, 'ползунок помнит 90'); click('[data-act="bgblur"]');
+    await waitFor(() => E.doc.ops.find((x) => x.type === 'bg').mode === 'blur' && $('#busy').hidden, 15000, 'кнопка');
+    near(E.doc.ops.find((x) => x.type === 'bg').k, 0.9, 1e-6, 'кнопка не сбросила силу на 0.4');
+    input('[data-in="bgk"]', 30, true); near(E.doc.ops.find((x) => x.type === 'bg').k, 0.3, 1e-6, 'ползунок меняет силу');
+    A.toolNo();
+  });
+  await test('Мозаика: смена стиля и крупности не перекрашивает уже нарисованное', async () => {
+    await A.openBlob(await pngOf(stripesPic(800, 600, false)), 'erase', 'мозаика-стиль'); await settle();
+    click('[data-act="rmmode"][data-v="mosaic"]'); click('[data-act="mosshape"][data-v="brush"]'); click('[data-act="mosstyle"][data-v="pixel"]');
+    ptr('pointerdown', 0.2, 0.3, 3); ptr('pointermove', 0.3, 0.3, 3); ptr('pointerup', 0.3, 0.3, 3);
+    const mos = () => E.draft.ops.filter((o) => o.tool === 'mosaic'), s0 = mos()[0].s;
+    click('[data-act="mosstyle"][data-v="crystal"]'); input('[data-in="mos"]', 90);
+    ok(mos().length === 1 && mos()[0].fx === 'pixel' && mos()[0].s === s0, 'первый мазок остался «Пикселями» прежней крупности');
+    ptr('pointerdown', 0.6, 0.7, 3); ptr('pointermove', 0.7, 0.7, 3); ptr('pointerup', 0.7, 0.7, 3);
+    ok(mos().length === 2 && mos()[1].fx === 'crystal' && Math.abs(mos()[1].s - 0.9) < 1e-6, 'второй — «Кристаллами» новой крупности');
+    await A.toolOk(); ok(E.doc.ops.filter((o) => o.tool === 'mosaic').length === 2, 'обе операции применены');
+  });
+  await test('Фон «Человек»: сдвиг края и растушёвка в панели, подсказка про «Вырезку»', async () => {
+    await A.openBlob(await pngOf(circlePic()), 'filters', 'край-человека'); await settle();
+    const pm = U.canvas(E.src.proxy.width, E.src.proxy.height); pm.getContext('2d').fillRect(0, 0, pm.width / 2, pm.height); E.an.personMask = pm; tab('bg');
+    click('[data-act="bgcat"][data-v="color"]'); click('[data-act="bgcolor"][data-v="#000000"]'); await waitFor(() => E.doc.ops.some((x) => x.type === 'bg') && $('#busy').hidden, 15000, 'фон');
+    ok($('[data-in="bgsht"]') && $('[data-in="bgfe"]') && /Вырезк/.test($('#panel').textContent), 'ползунки края и подсказка');
+    const edge = async () => { const ex = await decode((await A.exportNow({ format: 'png' })).blob); let x = 0; while (x < 800 && px(ex, x, 300)[0] + px(ex, x, 300)[2] > 60) x++; return x; };
+    const x0 = await edge(); input('[data-in="bgsht"]', -100, true); const op = E.doc.ops.find((o) => o.type === 'bg');
+    near(op.shift, -0.01, 1e-9, 'сдвиг записан'); const x1 = await edge(); ok(x1 < x0 - 3, `край сдвинулся внутрь: ${x0} → ${x1}`);
+    input('[data-in="bgfe"]', 50, true); near(E.doc.ops.find((o) => o.type === 'bg').feather, 0.01, 1e-9, 'растушёвка записана');
+    click('[data-act="bgcolor"][data-v="#ffffff"]'); await waitFor(() => $('#busy').hidden, 15000, 'другой цвет'); ok(E.doc.ops.find((o) => o.type === 'bg').shift === -0.01, 'сдвиг сохраняется при смене цвета');
+    E.an.personMask = null; A.toolNo();
+  });
   /* ===== Этап 7: текст и рисование ===== */
+  section('Этап 7: текст и рисование');
   const cyr = /[А-Яа-яЁё]/;
   const solidPic = () => { const c = U.canvas(800, 600), x = c.getContext('2d'), g = x.createLinearGradient(0, 0, 800, 600); g.addColorStop(0, '#3a6186'); g.addColorStop(1, '#89253e'); x.fillStyle = g; x.fillRect(0, 0, 800, 600); x.fillStyle = '#00c060'; x.fillRect(0, 0, 160, 120); return c; };
   // Тайлы 200 и 4096: шов — расхождения у границ тайлов; разбросанная разница сглаживания допускается
@@ -816,12 +1551,110 @@
     A.toolNo();
   });
   await test('Импорт шрифта (.ttf/.otf): сохраняется в «Мои», применяется, удаляется', async () => {
-    const f0 = PXText.FONTS.find((f) => f.id === 'lobster'), buf = await (await fetch('fonts/' + f0.faces[0].file)).arrayBuffer();
+    const f0 = PXText.FONTS.find((f) => f.id === 'lobster'), buf = await (await fetch('vendor/fonts/' + f0.faces[0].file)).arrayBuffer();
     const ff = await PXText.importFont(new File([buf], 'Мой шрифт.ttf', { type: 'font/ttf' })); ok(ff.id.startsWith('u-') && ff.name === 'Мой шрифт', 'импорт ' + ff.name);
     ok(PXText.FONTS.some((f) => f.id === ff.id && f.cat === 'user') && (await PXDB.listFonts()).some((f) => f.id === ff.id), 'в «Мои» и в базе');
     await PXText.ensure([ff.id]); ok(document.fonts.check(`20px "px-${ff.id}"`, 'Жук'), 'загружается');
     let bad = false; try { await PXText.importFont(new File([new Uint8Array(100)], 'x.ttf')); } catch (e) { bad = true; } ok(bad, 'мусор не принимается');
     await PXText.removeFont(ff.id); ok(!PXText.FONTS.some((f) => f.id === ff.id) && !(await PXDB.listFonts()).some((f) => f.id === ff.id), 'удалён');
+  });
+  await test('Шрифты: в каждом своя кириллица (А–я, Ёё), буквы не повторяются, кириллица не «во всю ширину»; файлы и лицензии в vendor/', async () => {
+    const F = PXText.FONTS.filter((f) => f.cat !== 'user' && f.id !== 'system'); await PXText.ensure(F.map((f) => f.id));
+    const ABC = 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя', bad = [];
+    const c = U.canvas(80, 80), x = c.getContext('2d', { willReadFrequently: true }); x.textAlign = 'center'; x.textBaseline = 'middle';
+    for (const f of F) {
+      // буквы нет в шрифте — рисуется запасной, и ширины с моноширинным и с антиквенным запасным расходятся
+      const w = (ch, fb) => { x.font = `40px "px-${f.id}", ${fb}`; return x.measureText(ch).width; };
+      const miss = [...ABC].filter((ch) => Math.abs(w(ch, 'monospace') - w(ch, 'serif')) > 0.01); if (miss.length) bad.push(`${f.id}: нет ${miss.join('')}`);
+      const seen = new Map(); x.font = `48px "px-${f.id}"`;
+      for (const ch of ABC) {
+        x.clearRect(0, 0, 80, 80); x.fillText(ch, 40, 40); const d = x.getImageData(0, 0, 80, 80).data; let h = 0, n = 0; for (let i = 3; i < d.length; i += 4) { h = (h * 31 + d[i]) >>> 0; n += d[i]; }
+        const k = (ch === ch.toUpperCase()) + ':' + h + ':' + n; if (seen.has(k)) bad.push(`${f.id}: ${seen.get(k)} = ${ch}`); else seen.set(k, ch);
+      }
+      x.font = `100px "px-${f.id}"`; const q = x.measureText('Привет').width / x.measureText('Hello!').width; if (q > 1.7) bad.push(`${f.id}: кириллица шире латиницы в ${q.toFixed(2)} раза`);
+    }
+    ok(!bad.length, bad.join('; '));
+    for (const [o, n] of [['pixelify-sans', 'tiny5'], ['rampart-one', 'rubik-iso'], ['train-one', 'poiret-one'], ['stick', 'underdog'], ['ubuntu', 'onest']]) ok(PXText.style({ kind: 'text', font: o }).font === n && F.some((f) => f.id === n), `${o} → ${n}`);
+    const lic = await Promise.all(F.map(async (f) => { const r = await fetch(`vendor/fonts/licenses/${f.id}.txt`); return r.ok && /SIL OPEN FONT LICENSE Version 1\.1/i.test(await r.text()) ? '' : f.id; }));
+    ok(!lic.filter(Boolean).length, 'нет полного текста OFL: ' + lic.filter(Boolean).join(','));
+    const res = performance.getEntriesByType('resource').map((e) => e.name); ok(res.some((u) => u.endsWith('/vendor/fonts/fonts.json')) && !res.some((u) => u.includes('/fonts/') && !u.includes('/vendor/fonts/')), 'шрифты — из vendor/fonts');
+    ok(/Apache License\s+Version 2\.0/.test(await (await fetch('vendor/mediapipe/LICENSE-2.0.txt')).text()), 'полный текст Apache 2.0 у MediaPipe');
+  });
+  await test('Текст на экспорте 48 Мп и при сужении — 1 px картинки на px кадра (чётко), картинки в пределах холста iOS', async () => {
+    await PXText.ensure(['montserrat']);
+    const tile = U.canvas(2048, 1024), ctx = tile.getContext('2d', { willReadFrequently: true }), SH = { color: '#000000', op: 0.55, blur: 0.12, dx: 0, dy: 0.04 };
+    // во сколько раз картинка текста растягивается при укладке на холст (>1 — мыло) и самая большая картинка
+    const spy = (fn) => {
+      const r = { mag: 0, x: 0, y: 0, px: 0, side: 0 }, st = ctx.setTransform.bind(ctx), di = ctx.drawImage.bind(ctx); let T = null;
+      ctx.setTransform = (...a) => { if (a.length === 6) T = a; return st(...a); };
+      ctx.drawImage = (im, ...a) => { if (T) { r.x = Math.hypot(T[0], T[1]); r.y = Math.hypot(T[2], T[3]); r.mag = Math.max(r.mag, r.x, r.y); } r.px = Math.max(r.px, im.width * im.height); r.side = Math.max(r.side, im.width, im.height); return di(im, ...a); };
+      const oc = U.canvas; U.canvas = (w, h) => { r.px = Math.max(r.px, w * h); r.side = Math.max(r.side, w, h); return oc(w, h); };
+      try { ctx.clearRect(0, 0, 2048, 1024); fn(); } finally { delete ctx.setTransform; delete ctx.drawImage; U.canvas = oc; }
+      const d = ctx.getImageData(0, 0, 2048, 1024).data; let n = 0; for (let i = 3; i < d.length; i += 64) if (d[i] > 128) n++; r.ink = n; return r;
+    };
+    const env = { sw: 8064, sh: 6048, long: 8064, full: {} };
+    for (const [name, o, dim, frac] of [['1 строка на 90% ширины, свечение', { text: 'Привет, друзья!', glow: { color: '#ff2ec4', r: 0.3 } }, '_w', 0.9], ['3 строки на 85% высоты, тень', { text: 'ЛЕТО\nМОРЕ\nСОЛНЦЕ', shadow: SH }, '_h', 0.85], ['размер 400%, плашка', { text: 'Привет, друзья!', plate: { color: '#ff3b5c', op: 1, radius: 0.15, pad: 0.25 } }, null, 0]]) {
+      const l = Object.assign({ kind: 'text', x: 0.5, y: 0.5, size: 0.09, rot: 0, scale: 4, font: 'montserrat', bold: true, fill: { type: 'color', color: '#fff' } }, o);
+      PXText.measure(l, env); if (dim) l.scale = (frac * (dim === '_w' ? 8064 : 6048)) / l[dim];
+      const r = spy(() => PXText.draw(ctx, l, [l.scale, 0, 0, l.scale, 1024 + 300, 512 + 150], env));
+      ok(r.mag > 0.99 && r.mag < 1.001, `${name}: картинка растянута в ${r.mag.toFixed(2)} раза`); ok(r.side <= 8192 && r.px <= 16.7e6, `${name}: картинка ${r.side} px / ${(r.px / 1e6).toFixed(1)} Мп`); ok(r.ink > 50, name + ': текст нарисован');
+    }
+    // сужение по ширине: по высоте картинка не растягивается
+    for (const sx of [0.4, 0.2]) {
+      const l = { kind: 'text', x: 0.5, y: 0.5, size: 0.04, rot: 0, scale: 1, sx, text: 'ЕЛЬ ТЕСТ', font: 'montserrat', bold: true, fill: { type: 'color', color: '#fff' } };
+      const r = spy(() => PXText.draw(ctx, l, [sx, 0, 0, 1, 1024, 512], { sw: 4032, sh: 3024, long: 4032 })); ok(r.y <= 1.001 && Math.abs(r.x / r.y - sx) < 0.01, `sx=${sx}: px холста на px картинки ${r.x.toFixed(2)} / ${r.y.toFixed(2)}`);
+    }
+    // текст крупнее предела картинки (рисуется квадратами): тайлы 200 и 4096 — одни и те же пиксели
+    const pic = U.canvas(800, 600), px0 = pic.getContext('2d'); px0.fillStyle = '#3a6186'; px0.fillRect(0, 0, 800, 600);
+    await A.openBlob(await pngOf(pic), 'text', 'крупный текст'); await settle();
+    for (const o of [{ shadow: SH, stroke: { color: '#000000', w: 0.06 }, rot: 0.3 }, { arc: 0.3, strike: true, plate: { color: '#000000', op: 0.6, radius: 0.3, pad: 0.25 }, underline: true }]) {
+      withDoc((n) => { n.layers = [D.newLayer('text', Object.assign({ x: 0.5, y: 0.5, size: 0.09, rot: 0, scale: 30, text: 'ЖУК', font: 'montserrat', bold: true, fill: { type: 'color', color: '#ffd60a' } }, o))]; });
+      const { r } = await tileCheck(); ok(r.edge === 0 && r.over === 0, `крупный текст на тайлах: у границ ${r.edge}, всего ${r.over}, макс ${r.mx}`);
+    }
+    A.toolNo();
+  });
+  await test('Текст по дуге в несколько строк: каждая строка на своей окружности, буквы не наезжают; подчёркнутый и зачёркнутый — на дуге и в вертикали', async () => {
+    await PXText.ensure(['montserrat']);
+    const mc = U.canvas(10, 10).getContext('2d'), P = 100, mk = (o) => PXText.style(Object.assign({ kind: 'text', font: 'montserrat', bold: true, fill: { type: 'color', color: '#fff' }, lineH: 1.2 }, o));
+    for (const o of [{ text: 'ЛЕТО\nМОРЕ\nСОЛНЦЕ', arc: 1 }, { text: 'С днём\nрождения!', arc: 0.5 }, { text: 'ЗИМНИЙ ВЕЧЕР\nснег идёт', arc: -0.35 }, { text: 'Влево\nпо дуге длинная', arc: 0.6, align: 'left' }, { text: 'Вправо\nпо дуге длинная', arc: -0.6, align: 'right' }]) {
+      const g = PXText.layout(mc, mk(o), P).g.filter((q) => q.t.trim());
+      for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) ok(Math.hypot(g[i].x - g[j].x, g[i].y - g[j].y) >= ((g[i].w + g[j].w) / 2) * 0.55, `${o.text.replace('\n', '/')}: «${g[i].t}» и «${g[j].t}» наезжают`);
+    }
+    // соседние буквы строки — на расстоянии своей ширины (по своей окружности), и у внутренней, и у внешней строки
+    const one = PXText.layout(mc, mk({ text: 'ОООО\nОООО', arc: 0.8 }), P).g, w = one[0].w, d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+    for (const k of [0, 4]) near(d(one[k], one[k + 1]), w, w * 0.08, 'шаг букв строки ' + (k / 4 + 1));
+    // линии: на дуге — дугами своей строки, в вертикали — вдоль столбцов; видны на картинке
+    const ink = (st, text) => { const c = U.canvas(360, 200); PXText.thumb(c, st, text); const dd = U.ctx(c).getImageData(0, 0, 360, 200).data; let n = 0; for (let i = 3; i < dd.length; i += 4) if (dd[i] > 128) n++; return n; };
+    for (const [o, text] of [[{ arc: 0.4 }, 'Две\nстроки'], [{ arc: -0.4 }, 'Две\nстроки'], [{ vertical: true }, 'ВЕР\nТИК']]) {
+      const base = Object.assign({ font: 'montserrat', fill: { type: 'color', color: '#fff' } }, o), L0 = PXText.layout(mc, mk(Object.assign({ text }, o)), P), L1 = PXText.layout(mc, mk(Object.assign({ text, underline: true, strike: true }, o)), P);
+      ok(L0.deco.length === 0 && L1.deco.length === 4, `${JSON.stringify(o)}: линий ${L1.deco.length}`);
+      if (o.arc) ok(L1.deco.every((q) => q.r > 0 && Math.abs(q.t1 - q.t0) > 0.2), 'линии — дуги');
+      else ok(L1.deco.every((q) => q[3] > q[2] * 5), 'линии — вдоль столбцов');
+      const a = ink(base, text), b = ink(Object.assign({ underline: true }, base), text), s = ink(Object.assign({ strike: true }, base), text); ok(b > a * 1.05 && s > a * 1.03, `${JSON.stringify(o)}: линии не видны ${a} → ${b} / ${s}`);
+    }
+  });
+  await test('Текст: касание текста на главном экране открывает «Текст», двойное — правка; вкладки видны после «Добавить текст»; маркеры рамки не наезжают', async () => {
+    await A.openBlob(await pngOf(solidPic()), 'text', 'касание'); await settle();
+    $('#panel .scroll').scrollLeft = 400; click('[data-act="add-text"]'); await settle();
+    const sg = $('#panel .segs'), on = sg.querySelector('.on'), rs = sg.getBoundingClientRect(), rb = on.getBoundingClientRect();
+    ok(on.dataset.v === E.txtTab && rb.left >= rs.left - 1 && rb.right <= rs.right + 1, 'выбранная вкладка в поле зрения');
+    const id = E.sel, d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    for (const [text, scale] of [['Текст', 1], ['a', 0.4]]) {
+      withDoc((n) => { const l = n.layers.find((x) => x.id === id); l.text = text; l.scale = scale; });
+      const H = A.objHandles(E.doc.layers.find((x) => x.id === id));
+      ok(d(H.dup, H.str) >= 2.7 * H.r && d(H.str, H.rot) >= 2.7 * H.r && d(H.del, H.dup) >= 2.7 * H.r, `«${text}»: маркеры ${(d(H.dup, H.str) / H.r).toFixed(2)}r / ${(d(H.del, H.dup) / H.r).toFixed(2)}r`);
+    }
+    A.toolOk(); await settle(); ok(!E.tab && !E.sel, 'главный экран');
+    const l = E.doc.layers[0], [cx, cy] = G.P3.apply(E.P.base, l.x * E.src.w, l.y * E.src.h), v = $('#view'), fx = cx / v.width, fy = cy / v.height;
+    ptr('pointerdown', fx, fy, 1); ptr('pointermove', fx + 0.1, fy, 1); ptr('pointerup', fx + 0.1, fy, 1); ok(!E.tab, 'движение пальцем — не выбор');
+    await sleep(320); ptr('pointerdown', fx, fy, 1); ptr('pointerup', fx, fy, 1); await settle(); ok(E.tab === 'text' && E.sel === l.id, `касание: ${E.tab}/${E.sel}`);
+    await sleep(320); ptr('pointerdown', fx, fy, 1); ptr('pointerup', fx, fy, 1); ok(document.activeElement !== $('#txt'), 'одно касание — без клавиатуры');
+    ptr('pointerdown', fx, fy, 1); ptr('pointerup', fx, fy, 1); ok(document.activeElement === $('#txt'), 'двойное касание — курсор в поле текста');
+    $('#txt').blur(); A.toolNo();
+  });
+  await test('Текстовые кисти: названия и надписи по-русски (без латиницы)', async () => {
+    const lat = PXBrush.TEXTS.filter((t) => /[a-z]/i.test(t[1] + t[2])).map((t) => t[1] + ' → ' + t[2]);
+    ok(!lat.length, 'латиница: ' + lat.join('; ')); ok(PXBrush.TEXTS.some((t) => t[0] === 'wow') && PXBrush.TEXTS.some((t) => t[0] === 'vibe'), 'ключи прежние');
   });
   await test('Кисти: 12 стилей, ≥60 узоров в 7 разделах, ≥15 текстовых, без швов на тайлах', async () => {
     ok(PXBrush.STYLES.length >= 12 && PXBrush.MOTIFS.length >= 60 && PXBrush.TEXTS.length >= 15, `${PXBrush.STYLES.length}/${PXBrush.MOTIFS.length}/${PXBrush.TEXTS.length}`);
@@ -864,7 +1697,7 @@
     A.toolNo();
   });
   await test('Эффект: превью, применить, стек, порядок, маска, удалить', async () => {
-    tab('effects'); ok($$('#panel .sg[data-act="effcat"]').length === 8, 'категории');
+    tab('effects'); ok($$('#panel .sg[data-act="effcat"]').length === 9, 'категории (8 эффектов + «Фильтры»)');
     click('[data-act="effcat"][data-v="glitch"]'); await waitFor(() => $('#ethumbs canvas').width > 1, 5000, 'миниатюры эффектов');
     click('[data-act="eff"][data-v="glitch"]'); ok(E.draft, 'черновик');
     click('#b-save'); await sleep(50); ok(!E.draft && E.doc.ops.some((o) => o.fx === 'glitch'), 'сохранение применяет черновик');
@@ -877,10 +1710,35 @@
     click('[data-act="effmv"][data-v="-1"]'); const fx = E.draft.ops.filter((o) => o.type === 'effect').map((o) => o.fx); ok(fx[0] === 'kaleido' && fx[1] === 'glitch', 'порядок ' + fx);
     click('[data-act="effmask"]'); ok(E.effMaskOn && $('[data-act="effmm"][data-v="erase"]'), 'режим маски');
     click('[data-act="effmm"][data-v="erase"]'); ptr('pointerdown', 0.3, 0.5, 9); ptr('pointermove', 0.6, 0.5, 9); ptr('pointerup', 0.6, 0.5, 9);
-    const k = E.draft.ops.find((o) => o.fx === 'kaleido'); ok(k.mask.mode === 'erase' && k.mask.strokes.length === 1 && k.mask.strokes[0].pts.length >= 2, 'штрих маски');
+    const k = E.draft.ops.find((o) => o.fx === 'kaleido'); ok(k.mask.strokes[0].e === 1 && k.mask.strokes.length === 1 && k.mask.strokes[0].pts.length >= 2, 'штрих маски');
     click('[data-act="effmask-off"]'); A.applyDraft();
     ok(E.doc.ops.filter((o) => o.type === 'effect').length === 2, 'два эффекта в стеке');
     click('[data-act="effsel"]'); click('[data-act="effdel"]'); A.applyDraft(); ok(E.doc.ops.filter((o) => o.type === 'effect').length === 1, 'удалён');
+  });
+  await test('Эффект: маска — режим кисти у каждого мазка, ↶ Мазок, панель без миниатюр', async () => {
+    tab('effects'); click('[data-act="effcat"][data-v="retro"]'); click('#ethumbs [data-act="eff"]');
+    click('[data-act="effmask"]'); ok(E.effMaskOn && !$('#ethumbs') && $('[data-act="effmask-undo"]').disabled, 'режим маски: без миниатюр, ↶ пока нечего отменять');
+    ok(/эффект будет там/.test($('#panel .note').textContent), 'подсказка в панели');
+    click('[data-act="effmm"][data-v="only"]'); ptr('pointerdown', 0.2, 0.4, 9); ptr('pointermove', 0.5, 0.4, 9); ptr('pointerup', 0.5, 0.4, 9);
+    click('[data-act="effmm"][data-v="erase"]'); ptr('pointerdown', 0.3, 0.4, 9); ptr('pointermove', 0.4, 0.4, 9); ptr('pointerup', 0.4, 0.4, 9);
+    let m = A.cur().ops.find((o) => o.id === E.effDraft).mask; ok(m.strokes.length === 2 && m.strokes[0].e === 0 && m.strokes[1].e === 1, 'первый мазок остался «только здесь»');
+    click('[data-act="effmask-undo"]'); m = A.cur().ops.find((o) => o.id === E.effDraft).mask; ok(m.strokes.length === 1 && m.strokes[0].e === 0, '↶ убрал последний мазок');
+    click('[data-act="effmask-off"]'); ok($('#ethumbs'), 'миниатюры вернулись'); click('#t-no');
+  });
+  await test('Эффекты: лента — «Нет», избранное долгим нажатием, «✎ Править», миниатюры не пустеют при перерисовке', async () => {
+    tab(null); tab('effects'); click('[data-act="effcat"][data-v="light"]'); await waitFor(() => $$('#ethumbs canvas').every((c) => c.width > 1), 15000, 'миниатюры');
+    A.renderPanel(); ok($$('#ethumbs canvas').every((c) => c.width > 1), 'после перерисовки панели миниатюры сразу на месте');
+    const card = $('#ethumbs [data-act="eff"]'), id = card.dataset.v;
+    card.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); await sleep(560); card.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); $(`#ethumbs [data-v="${id}"]`).click(); // click после долгого нажатия не применяет эффект
+    ok(!A.cur().ops.some((o) => o.type === 'effect' && o.fx === id && o.id === E.effDraft), 'долгое нажатие не выбрало эффект');
+    ok(E.rprefs.effects.favs.includes(id) && $('[data-act="effcat"][data-v="fav"]'), 'в избранном');
+    click('[data-act="effcat"][data-v="fav"]'); ok($$('#ethumbs [data-act="eff"]').map((b) => b.dataset.v).join() === id && /★/.test($('#ethumbs').textContent), 'раздел «★ Избранное»');
+    click('[data-act="rib-edit"][data-v="effects"]'); click('#sheet [data-re="vis"][data-v="glitch"]'); click('#sheet [data-re="up"][data-v="mood"]'); click('#sheet [data-re="close"]');
+    const cats = $$('#panel [data-act="effcat"]').map((b) => b.dataset.v); ok(!cats.includes('glitch') && cats.indexOf('mood') < cats.indexOf('winter'), 'скрыта и переставлена: ' + cats);
+    click('[data-act="effcat"][data-v="light"]'); click(`[data-act="eff"][data-v="${id}"]`); click('[data-act="effnew"]'); click('#ethumbs [data-act="eff"]');
+    ok(A.cur().ops.filter((o) => o.type === 'effect' && !o.tool).length >= 2, 'два эффекта');
+    click('[data-act="eff-none"]'); ok(!A.cur().ops.some((o) => o.type === 'effect' && !o.tool) && !E.effDraft, '«Нет» убрал все эффекты');
+    click('#t-no'); E.rprefs.effects = { favs: [], order: null, hidden: [] }; await PXDB.setPref('ribbons', E.rprefs);
   });
   await test('Рамка: применить и отменить', async () => {
     await A.openBlob(await pngOf(stripesPic(400, 400, false)), 'frame', 'рамка'); await settle();
@@ -908,6 +1766,7 @@
     await PXDB.deleteProject(id); ok(!(await PXDB.getProject(id)));
   });
   /* ===== Этап 9: главный экран, проекты, коллаж, пакетная обработка ===== */
+  section('Этап 9: главный экран, проекты, коллаж, пакетная обработка');
   const colorFile = async (col, w = 300, h = 300, name = 'a.png') => { const c = U.canvas(w, h), x = c.getContext('2d'); x.fillStyle = col; x.fillRect(0, 0, w, h); x.fillStyle = '#fff'; x.fillRect(0, 0, w / 4, h / 4); return new File([await new Promise((r) => c.toBlob(r))], name, { type: 'image/png' }); };
   const CL = PX.collage, cpx = (cv, xf, yf) => Array.from(cv.getContext('2d').getImageData(Math.round(cv.width * xf), Math.round(cv.height * yf), 1, 1).data);
   await test('Главный экран: все разделы ТЗ', async () => {
@@ -926,6 +1785,85 @@
     await A.openProject(id2); await settle(); ok(E.doc.color.filter.id === 'noir', 'копия открывается'); A.closeEditor();
     await PXDB.deleteProject(id); await PXDB.deleteProject(id2); await A.refreshProjects(); ok(!$(`#pj-grid [data-open="${id}"]`), 'удалён');
     click('#pj-close'); ok(!$('#home').classList.contains('hidden'));
+  });
+  await test('Проекты: «Не сохранять» возвращает сохранённое — и на пределе 120 шагов', async () => {
+    await A.openBlob(await jpeg(400, 300), 'adjust', 'возврат'); await settle();
+    for (let i = 1; i <= 125; i++) withDoc((n) => { n.color.adj.brightness = i / 1000; });
+    await A.saveProject(); const id = E.proj.id; A.closeEditor();
+    for (const lim of [true, false]) {
+      await A.openProject(id); await settle(); const h0 = JSON.stringify(E.hist.toJSON()), b0 = E.doc.color.adj.brightness;
+      ok(!lim || E.hist.stack.length === 120, 'история на пределе');
+      if (!lim) click('#b-undo'); // правка из середины истории
+      withDoc((n) => { n.color.adj.contrast = 0.8; });
+      click('#b-close'); click('[data-x="drop"]'); await waitFor(() => !E.src, 5000, 'закрыт');
+      await A.openProject(id); await settle();
+      ok(!E.doc.color.adj.contrast && E.doc.color.adj.brightness === b0, (lim ? 'на пределе: ' : '') + 'правка не сохранилась');
+      ok(JSON.stringify(E.hist.toJSON()) === h0 && !E.hist.canRedo, 'история как была');
+      A.closeEditor();
+    }
+    await PXDB.deleteProject(id);
+  });
+  await test('Проекты: память переполнена — понятное сообщение, черновик можно не сохранять, редактор закрывается', async () => {
+    await A.openBlob(await jpeg(400, 300), 'adjust', 'переполнено'); await settle(); const id = E.proj.id;
+    const put = PXDB.putProject; PXDB.putProject = async () => { throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); };
+    try {
+      withDoc((n) => { n.color.adj.contrast = 0.3; });
+      await waitFor(() => /не сохраняется/.test($('#toast').textContent) && !$('#toast').classList.contains('hidden'), 8000, 'сообщение об автосохранении');
+      ok(/нет места/.test($('#toast').textContent), 'причина: ' + $('#toast').textContent);
+      click('#b-close'); click('[data-x="save"]'); await waitFor(() => /Черновик не сохранён/.test($('#sheet').textContent), 5000, 'лист ошибки');
+      ok(E.src && /нет места/.test($('#sheet').textContent) && $('[data-x="photo"]'), 'редактор открыт, причина и выход понятны');
+      click('[data-x="quit"]'); await waitFor(() => !E.src, 5000, 'вышли без черновика');
+    } finally { PXDB.putProject = put; }
+    ok(!(await PXDB.getProject(id)), 'черновик убран');
+  });
+  await test('Старые проекты и свои шаблоны (версия 1) выглядят как при сохранении; новые правки — по-новому', async () => {
+    const D = PXDoc, F = PXFilters, v1 = (o) => { const d = D.newDoc(); d.v = 1; Object.assign(d.color, o); return JSON.stringify(d); }, h = (...s) => D.History.from({ stack: s, i: s.length - 1 });
+    const a = h(v1({ adj: { vignette: 0.5 } })).current(); ok(a.v === 2 && a.color.adj.vigSize === 0 && a.color.adj.vigSoft === 0, 'виньетка с прежними «Размером» и «Мягкостью»');
+    ok(h(v1({ adj: { vignette: 0.5, vigSize: 0.7 } })).current().color.adj.vigSize === 0.7, 'заданный размер не меняется'); ok(!('vigSize' in h(v1({ adj: { contrast: 0.2 } })).current().color.adj), 'без виньетки ничего не добавлено');
+    const b = h(v1({ filter: { id: 'pop-honey', k: 0.6 } })).current().color; ok(b.filter.id === 'pop-honey~1' && b.filter.k === 0.6 && F.get(b.filter.id).name === F.get('pop-honey').name, 'перенастроенный фильтр — прежний рецепт');
+    const n = h(v1({ filter: { id: 'noir', k: 1 } })).current().color; ok(n.filter.id === 'noir' && n.adj.vigSize === 0, 'фильтр с виньеткой внутри'); const now = JSON.stringify(D.newDoc()); ok(h(now).stack[0] === now, 'новые проекты не переписываются');
+    ok(!F.LIST.some((f) => f.id.includes('~')) && !F.CATEGORIES.some((c) => c.ids.some((id) => id.includes('~'))), 'прежних рецептов нет в списках'); let s = 0; const x = F.lut('pop-honey'), y = F.lut('pop-honey~1'); for (let i = 0; i < x.length; i += 97) s += Math.abs(x[i] - y[i]); ok(s > 0, 'таблицы разные');
+    await A.openBlob(await jpeg(800, 600), 'filters', 'старый проект'); await settle(); withDoc((d) => { d.color.filter = { id: 'pop-honey', k: 1 }; }); await A.saveProject(); const id = E.proj.id, rec = await PXDB.getProject(id);
+    rec.hist.stack = rec.hist.stack.map((t) => t.replace(/"v":2/, '"v":1')); await PXDB.putProject(rec); await A.closeEditor(); await A.openProject(id); await settle();
+    ok(E.doc.v === 2 && E.doc.color.filter.id === 'pop-honey~1', 'проект открыт с прежним фильтром: ' + E.doc.color.filter.id); E.fcat = 'popular'; for (const c of F.CATEGORIES) if (c.ids.includes('pop-honey')) E.fcat = c.id; tab('filters'); ok($('#thumbs .thumb.on') && $('#thumbs .thumb.on').dataset.v === 'pop-honey', 'фильтр отмечен в ленте');
+    click('#thumbs .thumb[data-v="pop-honey"]'); ok(E.doc.color.filter.id === 'pop-honey', 'выбранный заново — новый рецепт'); const r = A.recipeFromDoc(E.doc); ok(r.v === 2 && D.upgrade({ color: { adj: { vignette: 0.3 }, filter: { id: 'none', k: 1 } } }).color.adj.vigSize === 0, 'шаблоны: новый с версией, старый переводится'); await PXDB.deleteProject(id);
+  });
+  await test('Проекты: база v3 переезжает в v4 без потерь; список и автосохранение не трогают исходники', async () => {
+    const name = 'pixa-test-v3', del = () => new Promise((r) => { const q = indexedDB.deleteDatabase(name); q.onsuccess = q.onerror = q.onblocked = () => r(); });
+    await del();
+    const src = await jpeg(320, 240), th = await jpeg(60, 45), ab = async (b) => ({ __blob: await b.arrayBuffer(), type: b.type });
+    const old = { id: 'Pv3', name: 'Старый', created: 1, modified: 2, w: 320, h: 240, source: await ab(src), thumb: await ab(th), hist: { stack: ['{"v":1}', '{"v":2}'], i: 1 },
+      faces: null, facesDone: false, poses: null, posesDone: false, mask: null, assets: [{ id: 'A1', kind: 'photo', blob: await ab(th), w: 60, h: 45 }] };
+    await new Promise((res, rej) => { // база в старом виде: проект одной записью
+      const q = indexedDB.open(name, 3);
+      q.onupgradeneeded = () => { const db = q.result; db.createObjectStore('projects', { keyPath: 'id' }).createIndex('modified', 'modified'); db.createObjectStore('prefs'); for (const s of ['luts', 'templates', 'fonts']) db.createObjectStore(s, { keyPath: 'id' }); };
+      q.onsuccess = () => { const db = q.result, t = db.transaction('projects', 'readwrite'); t.objectStore('projects').put(old); t.oncomplete = () => { db.close(); res(); }; t.onerror = () => rej(t.error); };
+      q.onerror = () => rej(q.error);
+    });
+    const DB = PXDB.make(name);
+    try {
+      const list = await DB.listProjects(); ok(list.length === 1 && list[0].name === 'Старый' && list[0].thumb instanceof Blob && !('source' in list[0]) && !('hist' in list[0]), 'список — только карточки');
+      const p = await DB.getProject('Pv3');
+      ok(p && p.source instanceof Blob && p.source.size === src.size && p.hist.stack.length === 2 && p.hist.i === 1 && p.assets.length === 1 && p.assets[0].blob.size === th.size, 'проект цел после переезда');
+      await DB.renameProject('Pv3', 'Новое имя'); ok((await DB.listProjects())[0].name === 'Новое имя' && (await DB.getProject('Pv3')).source.size === src.size, 'переименование не трогает исходник');
+    } finally { await DB.close(); await del(); }
+    const put = PXDB.putProject, recs = []; PXDB.putProject = (r) => { recs.push(r); return put(r); };
+    try {
+      await A.openBlob(await jpeg(800, 600), 'adjust', 'автосохранение'); await settle();
+      withDoc((n) => { n.color.adj.contrast = 0.2; }); await A.saveProject(); withDoc((n) => { n.color.adj.contrast = 0.3; }); await A.saveProject();
+      ok(recs.length >= 3 && recs[0].source && recs.slice(1).every((r) => !r.source), 'исходник пишется один раз, дальше — только документ');
+      const back = await PXDB.getProject(E.proj.id); ok(back.source && back.source.size === E.srcBlob.size && back.hist.stack.length === E.hist.stack.length && back.thumb, 'проект собирается целиком');
+    } finally { PXDB.putProject = put; }
+    await PXDB.deleteProject(E.proj.id); A.closeEditor();
+  });
+  await test('Проекты: черновик очень вытянутого фото (1×800) сохраняется; кэш миниатюр ограничен, после выхода память отпущена', async () => {
+    const c = U.canvas(1, 800), x = c.getContext('2d'); x.fillStyle = '#c33'; x.fillRect(0, 0, 1, 800);
+    await A.openBlob(await new Promise((r) => c.toBlob(r, 'image/png')), 'filters', '1×800'); await settle(); const id = E.proj.id;
+    const m = (await PXDB.listProjects()).find((p) => p.id === id); ok(m && m.thumb && m.thumb.size > 0, 'черновик с миниатюрой');
+    for (let i = 0; i < 400; i++) E.thumbCache.set('t|' + i, U.canvas(4, 4)); ok(E.thumbCache.size <= 150, 'миниатюр в кэше: ' + E.thumbCache.size);
+    E.lastExport = await A.exportNow({ format: 'png' });
+    A.closeEditor(); ok(!E.src && !E.srcBlob && !E.lastExport && !E.mini && ![...E.thumbCache.keys()].some((k) => !k.startsWith('bgt|')), 'после выхода исходник, файл и миниатюры отпущены');
+    await PXDB.deleteProject(id);
   });
   await test('Шаблоны: галерея на образце и «Мои», открытие фото с шаблоном', async () => {
     click('#card-tpl'); ok(!$('#tplscr').classList.contains('hidden'));
@@ -960,7 +1898,7 @@
     cv.onpointerdown(at(q.cx, q.cy)); cv.onpointermove(at(q.cx + q.w * 0.2, q.cy)); cv.onpointerup(at(q.cx + q.w * 0.2, q.cy)); ok(S.cells[0].dx > 0.15, 'сдвиг пальцем');
     input('[data-c="z"]', 200); ok(S.cells[0].z === 2, 'масштаб'); input('[data-c="rot"]', 30); near(S.cells[0].rot, Math.PI / 6, 1e-9);
     click('[data-cact="flip"]'); ok(S.cells[0].flip, 'отражение');
-    click('[data-ctool="filter"]'); click('[data-cf="noir"]'); CL.redrawNow(); const p = cpx(cv, q.cx / cv.width, q.cy / cv.height); ok(Math.abs(p[0] - p[1]) < 12 && Math.abs(p[1] - p[2]) < 12, 'ч/б в ячейке: ' + p);
+    click('[data-ctool="filter"]'); click('[data-cfcat="dark"]'); click('[data-cf="noir"]'); CL.redrawNow(); const p = cpx(cv, q.cx / cv.width, q.cy / cv.height); ok(Math.abs(p[0] - p[1]) < 12 && Math.abs(p[1] - p[2]) < 12, 'ч/б в ячейке: ' + p);
     click('[data-ctool="adj"]'); input('[data-c="a:brightness"]', 50); ok(S.items[S.cells[0].it].color.adj.brightness === 0.5, 'настройка ячейки');
     // поменять местами
     click('[data-cact="swap"]'); const q1 = cv._cells[1]; cv.onpointerdown(at(q1.cx, q1.cy)); cv.onpointerup(at(q1.cx, q1.cy)); ok(S.cells[1].it === 0 && S.cells[0].it === 1, 'поменялись');
@@ -971,7 +1909,7 @@
     input('[data-c="fr"]', 45); near(S.fr[2].r, Math.PI / 4, 1e-9); input('[data-c="fs"]', 50); near(S.fr[2].w, 0.5, 1e-9);
     // замена фото и сохранение 4096
     await CL.add([await colorFile('#ff0')]); ok(S.items.length === 4 && S.cells.length === 4, 'добавлено');
-    click('[data-ctab="canvas"]'); click('[data-size="4096"]'); click('#c-done'); ok(out && Math.max(out.width, out.height) === 4096, 'размер ' + (out && out.width));
+    click('[data-ctab="canvas"]'); click('[data-size="4096"]'); click('#c-done'); await waitFor(() => out, 60000, 'коллаж собран'); ok(Math.max(out.width, out.height) === 4096, 'размер ' + out.width);
     await A.openBlob(await new Promise((r2) => out.toBlob(r2, 'image/jpeg', 0.9)), 'filters', 'Коллаж'); ok(E.src.w === 4096, 'в редакторе');
     await PXDB.deleteProject(E.proj.id); A.closeEditor();
   });
@@ -979,7 +1917,92 @@
     const files = []; for (let i = 0; i < 22; i++) files.push(await colorFile(`hsl(${i * 16},80%,50%)`, 120, 90 + i * 5));
     let out = null; await CL.open(files, (c) => { out = c; }); const S = CL.state; ok(S.items.length === 20, 'взяты первые 20');
     for (let i = 0; i < CL._layoutsFor(20).length; i++) { S.li = i; CL.redrawNow(); }
-    click('#c-done'); ok(out.width === 4096);
+    click('#c-done'); await waitFor(() => out, 60000, 'коллаж собран'); ok(out.width === 4096);
+  });
+  await test('Коллаж: сохранение из исходников в полном разрешении (мелкие детали, EXIF-поворот, фильтр ячейки — как в превью)', async () => {
+    // полосы с периодом 6 px на 2400×2400: в уменьшенной копии для экрана (900 px) их уже не различить
+    const c = U.canvas(2400, 2400), x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, 2400, 2400); x.fillStyle = '#000'; for (let i = 0; i < 2400; i += 6) x.fillRect(i, 0, 3, 2400);
+    const stripes = new File([await new Promise((r) => c.toBlob(r))], 's.png', { type: 'image/png' }); c.width = 0;
+    const rot = new File([await jpeg(1600, 1200, { orientation: 6 })], 'r.jpg', { type: 'image/jpeg' });
+    await CL.open([stripes, rot], () => {}); const S = CL.state; Object.assign(S, { li: 0, ratio: 1, size: 2048 }); CL.redrawNow();
+    ok(S.items[1].w === 1200 && S.items[1].h === 1600, 'EXIF-поворот: ' + S.items[1].w + '×' + S.items[1].h);
+    const sig = (cv, q) => { const d = cv.getContext('2d').getImageData(Math.round(q.cx - 32), Math.round(q.cy - 32), 64, 64).data; let s = 0, s2 = 0; for (let i = 0; i < d.length; i += 4) { s += d[i]; s2 += d[i] * d[i]; } const n = d.length / 4; return Math.sqrt(Math.max(0, s2 / n - (s / n) ** 2)); };
+    // правая ячейка (фото с EXIF-поворотом), уменьшенная вчетверо; в левой полосы — в копии для экрана там муар, сравнивать нечего
+    const right = (cv) => { const r = U.canvas(512, 512), rx = r.getContext('2d'); rx.imageSmoothingQuality = 'high'; rx.drawImage(cv, 0, 0, 512, 512); return U.crop(r, 262, 8, 244, 496); };
+    const pv = U.canvas(1, 1); CL.draw(pv, 2048); let out = await CL.render(2048); const q = pv._cells[0];
+    ok(out.width === 2048 && out.height === 2048, 'размер');
+    const a = sig(pv, q), b = sig(out, q); ok(b > 80 && b > a + 30, `полосы: из оригинала σ=${b.toFixed(1)}, из копии для экрана σ=${a.toFixed(1)}`);
+    // уменьшенный результат совпадает с превью: поворот по EXIF, кадрирование и масштаб в ячейке
+    let d = diff(right(pv), right(out), 24); ok(d.mean < 3 && d.over / d.n < 0.02, `как в превью: Δ=${d.mean.toFixed(2)}, >24: ${d.over}`);
+    // фильтр и настройка ячейки — тем же движком, что превью, но из оригинала
+    S.items[1].color = { adj: { contrast: 0.3 }, filter: { id: 'noir', k: 1 } }; out.width = 0;
+    CL.draw(pv, 2048); out = await CL.render(2048);
+    const q1 = pv._cells[1], g = Array.from(out.getContext('2d').getImageData(Math.round(q1.cx), Math.round(q1.cy), 1, 1).data); ok(Math.abs(g[0] - g[1]) < 6 && Math.abs(g[1] - g[2]) < 6, 'ч/б при сохранении: ' + g);
+    d = diff(right(pv), right(out), 24); ok(d.mean < 3 && d.over / d.n < 0.02, `с фильтром как в превью: Δ=${d.mean.toFixed(2)}, >24: ${d.over}`);
+    out.width = 0; pv.width = 0; CL.close();
+  });
+  await test('Коллаж: холст целиком над панелью при любой пропорции и вкладке', async () => {
+    await CL.open([await colorFile('#f00'), await colorFile('#0f0'), await colorFile('#00f')], () => {}); const S = CL.state, cv = $('#ccv');
+    const check = async (what) => {
+      await frame(); await frame();
+      const c = cv.getBoundingClientRect(), st = $('#cstage').getBoundingClientRect(), p = $('#cpanel').getBoundingClientRect();
+      ok(c.top >= st.top - 1 && c.bottom <= st.bottom + 1 && c.left >= st.left - 1 && c.right <= st.right + 1 && c.bottom <= p.top + 1, `${what}: холст ${Math.round(c.top)}–${Math.round(c.bottom)}, сцена ${Math.round(st.top)}–${Math.round(st.bottom)}, панель с ${Math.round(p.top)}`);
+      ok(Math.abs(c.width - (st.width - 16)) < 2 || Math.abs(c.height - (st.height - 16)) < 2, `${what}: холст вписан, ${Math.round(c.width)}×${Math.round(c.height)} в ${Math.round(st.width)}×${Math.round(st.height)}`);
+      near(c.width / c.height, cv.width / cv.height, 0.02, what + ': пропорция');
+    };
+    for (const r of ['1', '0.5625', '1.7777777777777777', '0.8']) {
+      click('[data-ctab="canvas"]'); click(`[data-r="${r}"]`); await check(r + ', «Холст»');
+      click('[data-ctab="layout"]'); await check(r + ', «Раскладка»'); click('[data-ctab="bg"]'); await check(r + ', «Фон»');
+      Object.assign(S, { sel: 0, tab: 'photo', ctool: 'filter' }); CL.panel(); await check(r + ', фильтр фото');
+      S.ctool = 'adj'; CL.panel(); await check(r + ', настройка фото'); Object.assign(S, { ctool: 'move', sel: -1 });
+    }
+    CL.close();
+  });
+  await test('Коллаж: ✕ спрашивает (лист как у ✕ в редакторе), «Отмена» оставляет коллаж, «Выйти» закрывает', async () => {
+    let saved = false; await CL.open([await colorFile('#f00'), await colorFile('#0f0')], () => { saved = true; }); const S = CL.state;
+    const sheet = async () => { click('#c-close'); await waitFor(() => !$('#sheet').classList.contains('hidden'), 3000, 'лист'); };
+    await sheet(); ok($('#sheet').textContent.includes('Выйти из коллажа?') && $('#sheet [data-x="exit"]') && $('#sheet [data-x="cancel"]'), 'вопрос и кнопки');
+    ok(!$('#collage').classList.contains('hidden') && S.items.length === 2, 'до ответа коллаж открыт');
+    click('#sheet [data-x="cancel"]'); await sleep(30); ok($('#sheet').classList.contains('hidden') && !$('#collage').classList.contains('hidden') && S.items.length === 2, '«Отмена» — коллаж на месте');
+    await sheet(); click('#sheet-bg'); await sleep(30); ok(!$('#collage').classList.contains('hidden') && S.items.length === 2, 'тап мимо листа — тоже отмена');
+    await sheet(); click('#sheet [data-x="exit"]'); await waitFor(() => $('#collage').classList.contains('hidden'), 3000, 'закрыт');
+    ok($('#sheet').classList.contains('hidden') && S.items.length === 0 && !saved, '«Выйти» — закрыт без сохранения, фото освобождены');
+  });
+  await test('Коллаж: текстура фона генерируется в размере сохранения, а не растягивается', async () => {
+    await CL.open([await colorFile('#f00'), await colorFile('#0f0')], () => {}); const S = CL.state; Object.assign(S, { pad: 0.1, ratio: 1, bg: { t: 'tex', id: 'grid' } });
+    const out = await CL.render(3072), eo = { fw: 3072, fh: 3072, ox: 0, oy: 0 }, px4 = (c) => c.getContext('2d').getImageData(16, 16, 240, 240).data;
+    const like = (full) => { const c = U.canvas(3072, 3072); PXBg.drawTex(c.getContext('2d'), 'grid', eo, full); const a = px4(out), b = px4(c); c.width = 0; let m = 0; for (let i = 0; i < a.length; i++) m = Math.max(m, Math.abs(a[i] - b[i])); return m; };
+    const full = like(true), low = like(false);
+    ok(full <= 2, 'поле коллажа = текстура в полном размере, Δmax=' + full); ok(low > 20, 'а не растянутая копия 2048 px, Δmax=' + low);
+    out.width = 0; CL.close();
+  });
+  await test('Коллаж: «Далее» открывает коллаж в редакторе без потерь (PNG)', async () => {
+    await A.openCollage([await colorFile('#f80', 600, 400), new File([await jpeg(1200, 900)], 'j.jpg', { type: 'image/jpeg' })]);
+    const S = CL.state; ok(!$('#collage').classList.contains('hidden'), 'коллаж открыт'); S.size = 2048; S.items[1].color = { adj: {}, filter: { id: 'noir', k: 1 } };
+    const ref = await CL.render(2048);
+    click('#c-done'); await waitFor(() => E.src && E.srcBlob && $('#collage').classList.contains('hidden') && $('#busy').hidden, 60000, 'редактор с коллажем');
+    ok(E.srcBlob.type === 'image/png' && E.src.w === ref.width && E.src.h === ref.height, `в редакторе ${E.srcBlob.type} ${E.src.w}×${E.src.h}`);
+    const got = await decode(E.srcBlob), d = diff(ref, got, 1); ok(d.mx <= 1, 'пиксели совпадают: Δmax=' + d.mx);
+    ref.width = 0; got.width = 0; await PXDB.deleteProject(E.proj.id); A.closeEditor();
+  });
+  await test('Коллаж: фильтр ячейки — категории и миниатюры на фото этой ячейки, как в редакторе', async () => {
+    await CL.open([await colorFile('#203040'), await colorFile('#e8dcc8')], () => {}); const S = CL.state;
+    Object.assign(S, { sel: 0, tab: 'photo', ctool: 'filter' }); CL.panel();
+    const cats = $$('#cpanel [data-cfcat]'); ok(cats.length >= 12, 'категорий: ' + cats.length); ok($$('#cpanel [data-cf]').length <= 40, 'не все 200 фильтров сразу: ' + $$('#cpanel [data-cf]').length);
+    ok($('#cpanel [data-cf="none"]').classList.contains('on') && !$('[data-c="fk"]'), '«Нет», без ползунка');
+    const thumbs = () => waitFor(() => $$('#c-fthumbs canvas').length && $$('#c-fthumbs canvas').every((c) => c.width === 136), 8000, 'миниатюры');
+    await thumbs();
+    click('[data-cfcat="bw"]'); ok($('[data-cfcat="bw"]').classList.contains('on'), 'категория «Ч/Б»'); const bw = PXFilters.CATEGORIES.find((c) => c.id === 'bw').ids;
+    ok($$('#c-fthumbs [data-cf]').length > 0 && $$('#c-fthumbs [data-cf]').every((b) => bw.includes(b.dataset.cf)), 'миниатюры категории'); await thumbs();
+    const lum = (id) => { const p = $(`#c-fthumbs [data-cf="${id}"] canvas`).getContext('2d').getImageData(100, 100, 1, 1).data; ok(Math.abs(p[0] - p[1]) < 8 && Math.abs(p[1] - p[2]) < 8, id + ' серая: ' + Array.from(p)); return p[0]; };
+    const dark = lum('bw');
+    click('#c-fthumbs [data-cf="bw"]'); ok(S.items[0].color.filter.id === 'bw' && $('#c-fthumbs [data-cf="bw"]').classList.contains('on'), 'применён касанием миниатюры');
+    input('[data-c="fk"]', 40); ok(S.items[0].color.filter.k === 0.4, 'сила');
+    // другое фото: свои миниатюры (светлое фото — светлые), категория — та, где его фильтр
+    S.items[1].color = { adj: {}, filter: { id: 'noir', k: 1 } }; S.sel = 1; CL.panel(); ok($('[data-cfcat="dark"]').classList.contains('on'), 'категория фильтра этого фото');
+    click('[data-cfcat="bw"]'); await thumbs(); const light = lum('bw'); ok(light > dark + 60, `миниатюры по фото ячейки: ${dark} → ${light}`);
+    click('[data-cf="none"]'); ok(S.items[1].color.filter.id === 'none' && !$('[data-c="fk"]'), '«Нет»');
+    CL.close();
   });
   await test('Пакетная обработка: правки на все фото, своё у одного, шаблон, сохранение всех', async () => {
     const files = [await jpeg(700, 500), await jpeg(500, 700), await jpeg(640, 640)].map((b, i) => new File([b], 'p' + i + '.jpg', { type: 'image/jpeg' }));
@@ -999,8 +2022,86 @@
     ok(B.items[1].doc.color.adj.contrast === 0.4, 'своя правка осталась');
     A.closeEditor(); ok(!E.batch && $('#batch').hidden);
   });
+  await test('Пакет: открывается на сетке инструментов, миниатюры ленты показывают правки', async () => {
+    const files = [await jpeg(600, 400), await jpeg(400, 600)].map((b, i) => new File([b], 'q' + i + '.jpg', { type: 'image/jpeg' }));
+    E.tab = 'filters'; await A.openBatch(files); await settle(); ok(E.tab === null && $$('#panel [data-tab]').length === 15, 'сетка инструментов');
+    const sat = () => $$('#batch canvas').map((c) => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += Math.abs(d[i] - d[i + 1]) + Math.abs(d[i + 1] - d[i + 2]); return s / (d.length / 4); });
+    ok(sat().every((v) => v > 10), 'цветные миниатюры: ' + sat());
+    tab('filters'); click('[data-act="fcat"][data-v="dark"]'); click('[data-act="filter"][data-v="noir"]');
+    await waitFor(() => sat().every((v) => v < 3), 5000, 'миниатюры с фильтром «Нуар»');
+    A.closeEditor();
+  });
+  const cropDiff = (a, b, x0, y0, w, h) => { const ca = U.canvas(w, h), cb = U.canvas(w, h); ca.getContext('2d').drawImage(a, x0, y0, w, h, 0, 0, w, h); cb.getContext('2d').drawImage(b, x0, y0, w, h, 0, 0, w, h); return diff(ca, cb, 1000).mean; };
+  await test('Пакет: эффект с маской-кистью переносится вместе с маской и остаётся местным на каждом фото', async () => {
+    const files = []; for (let i = 0; i < 2; i++) files.push(new File([await pngOf(stripesPic(600, 400, false))], 'k' + i + '.png', { type: 'image/png' }));
+    await A.openBatch(files); await settle(); const B = E.batch;
+    withDoc((n) => { n.ops = [{ id: 'mfx', type: 'effect', fx: 'pixel', s: 1, mask: { mode: 'only', strokes: [{ pts: [[0.1, 0.25], [0.4, 0.25]], w: 0.08 }] } }]; });
+    ok(B.common.effects[0].mask && B.common.effects[0].mask.strokes.length === 1, 'маска в общих правках');
+    await A.batchOpenItem(1); await settle(); ok(E.doc.ops.find((o) => o.fx === 'pixel').mask.strokes.length === 1, 'на втором фото — с маской');
+    await A.batchOpenItem(0); await settle(); ok(E.doc.ops.find((o) => o.fx === 'pixel').mask.strokes.length === 1, 'на первом — по-прежнему с маской');
+    const got = []; await A.batchExportAll(async (fs) => { got.push(...fs); }); const ref = stripesPic(600, 400, false);
+    for (const f of got) { const ex = await decode(f), out = cropDiff(ex, ref, 300, 250, 280, 140), inn = cropDiff(ex, ref, 100, 92, 100, 16); ok(out < 4 && inn > 15, `${f.name}: вне маски ${out.toFixed(1)}, под маской ${inn.toFixed(1)}`); }
+    A.closeEditor();
+  });
+  await test('Пакет: «Авто» считается по каждому фото — светлое не пересвечено', async () => {
+    const files = [await shadeFile(0.2, [0, 0, 0], 600, 400), await shadeFile(0.8, [0, 0, 0], 600, 400)].map((b, i) => new File([b], 'a' + i + '.jpg', { type: 'image/jpeg' }));
+    await A.openBatch(files); await settle(); const B = E.batch;
+    tab('adjust'); click('[data-act="adjgrp"][data-v="basic"]'); click('[data-act="autoenh"]'); const a0 = E.doc.color.adj.exposure;
+    ok(B.common.color.autoKeys && B.common.color.autoKeys.includes('exposure') && !('exposure' in B.common.color.adj), '«Авто» в общих правках — как намерение');
+    await A.batchOpenItem(1); await settle(); const own = PX.ai.autoEnhance(E.src.proxy);
+    ok(a0 > 0 && own.exposure < 0 && Math.abs(E.doc.color.adj.exposure - own.exposure) < 1e-9, `экспозиция: тёмное ${a0.toFixed(2)}, светлое ${E.doc.color.adj.exposure.toFixed(2)}`);
+    await A.batchOpenItem(0); await settle(); ok(Math.abs(E.doc.color.adj.exposure - a0) < 1e-9, 'у тёмного — своё');
+    const got = []; await A.batchExportAll(async (fs) => { got.push(...fs); });
+    const ex = await decode(got[1]), d = U.ctx(ex).getImageData(0, 0, ex.width, ex.height).data; let clip = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 250 && d[i + 1] > 250 && d[i + 2] > 250) clip++;
+    ok(clip / (d.length / 4) < 0.05, 'светлое пересвечено на ' + ((clip / (d.length / 4)) * 100).toFixed(1) + ' %');
+    A.closeEditor();
+  });
+  await test('Пакет: «Портрет (боке)» — маска человека считается для каждого фото, человек резкий на всех', async () => {
+    const real = PX.ai.personMask; let calls = 0;
+    PX.ai.personMask = async (cv) => { calls++; await sleep(150); const m = U.canvas(cv.width, cv.height); m.getContext('2d').fillRect(0, 0, cv.width / 2, cv.height); return m; };
+    try {
+      const files = []; for (let i = 0; i < 3; i++) files.push(new File([await pngOf(stripesPic(600, 400, false))], 'b' + i + '.png', { type: 'image/png' }));
+      await A.openBatch(files); await settle();
+      withDoc((n) => { n.ops = [{ id: 'pb', type: 'effect', fx: 'portrait', s: 1 }]; });
+      await waitFor(() => E.an.personMask && $('#busy').hidden, 5000, 'маска первого фото');
+      const got = []; await A.batchExportAll(async (fs) => { got.push(...fs); }); ok(calls === 3, 'масок посчитано: ' + calls);
+      const ref = stripesPic(600, 400, false);
+      for (const f of got) { const ex = await decode(f), s = cropDiff(ex, ref, 10, 10, 260, 380), b = cropDiff(ex, ref, 330, 10, 260, 380); ok(s < 4 && b > 15, `${f.name}: человек ${s.toFixed(1)}, фон ${b.toFixed(1)}`); }
+      await A.batchOpenItem(2); await waitFor(() => E.an.personMask && $('#busy').hidden, 5000, 'маска в редакторе'); await settle();
+      const v = viewCopy(), w = Math.floor(v.width * 0.4), sharp = (x0) => { const d = U.ctx(v).getImageData(x0, 0, w, v.height).data; let s = 0; for (let y = 0; y < v.height; y += 4) for (let x = 1; x < w; x++) s += (d[(y * w + x) * 4] - d[(y * w + x - 1) * 4]) ** 2; return s; };
+      ok(sharp(0) > 3 * sharp(v.width - w), `превью: человек резкий, фон размыт (${sharp(0)} / ${sharp(v.width - w)})`);
+    } finally { PX.ai.personMask = real; A.closeEditor(); }
+  });
+  await test('Пакет «Сохранить все»: закрытое «Поделиться» — повторить или пропустить, итог честный, касание мимо не прерывает', async () => {
+    const files = []; for (let i = 0; i < 3; i++) files.push(new File([await jpeg(300, 200)], 's' + i + '.jpg', { type: 'image/jpeg' }));
+    await A.openBatch(files); await settle();
+    const calls = []; let plan = [];
+    const def = (k, v) => Object.defineProperty(navigator, k, { value: v, configurable: true, writable: true });
+    def('canShare', () => true); def('share', (o) => { calls.push(o.files.length); const m = plan.shift(); return m ? Promise.reject(Object.assign(new Error(m), { name: m })) : Promise.resolve(); });
+    const shareBtn = () => { const b = $('#bs-act [data-bb="share"]'); return b && !b.disabled ? b : null; };
+    const start = async () => { click('#b-save'); click('[data-bs="all"]'); await waitFor(shareBtn, 20000, 'кнопка «Сохранить в «Фото»»'); };
+    try {
+      plan = ['AbortError']; await start();
+      click('#sheet-bg'); ok(!$('#sheet').classList.contains('hidden') && shareBtn(), 'касание мимо не закрывает');
+      click(shareBtn()); await waitFor(() => /окно «Поделиться» закрыто/.test($('#bs-act').textContent), 5000, '«не сохранено»');
+      ok($('#bs-act [data-bb="skip"]') && /Повторить/.test(shareBtn().textContent), 'повторить или пропустить');
+      click(shareBtn()); await waitFor(() => /Готово: 3 фото/.test($('#bs-info').textContent), 20000, 'готово');
+      ok(calls.join() === '3,3', 'отдано: ' + calls.join()); click('#bs-act [data-bb="close"]');
+      plan = ['AbortError']; await start(); click(shareBtn()); await waitFor(() => $('#bs-act [data-bb="skip"]'), 5000, '«пропустить»'); click('#bs-act [data-bb="skip"]');
+      await waitFor(() => /Сохранено 0 из 3/.test($('#bs-info').textContent), 20000, 'итог');
+      ok(/Не сохранены: фото 1–3/.test($('#bs-act').textContent) && $('#bs-act [data-bb="again"]'), 'какие не сохранены и повтор');
+      plan = ['NotAllowedError']; click('#bs-act [data-bb="again"]'); await waitFor(shareBtn, 20000, 'кнопка'); click(shareBtn());
+      await waitFor(() => /по одному/.test($('#bs-act').textContent), 5000, 'по одному');
+      for (let i = 0; i < 3; i++) { await waitFor(shareBtn, 5000, 'файл ' + (i + 1)); click(shareBtn()); await sleep(20); }
+      await waitFor(() => /Готово: 3 фото/.test($('#bs-info').textContent), 10000, 'готово по одному');
+      ok(calls.join() === '3,3,3,3,1,1,1', 'отдано: ' + calls.join()); click('#bs-act [data-bb="close"]');
+      await start(); click('#bs-stop [data-bb="stop"]'); await waitFor(() => /Остановлено/.test($('#bs-info').textContent), 10000, 'остановлено');
+      ok(/Сохранено 0 из 3/.test($('#bs-info').textContent) && !E.saving, 'после остановки — итог, сохранение не висит'); click('#bs-act [data-bb="close"]');
+    } finally { delete navigator.share; delete navigator.canShare; A.closeEditor(); }
+  });
 
   /* ===== Этап 8: ретушь (точки лица и фигуры записаны в tests/landmarks.json — модели не нужны) ===== */
+  section('Этап 8: ретушь (точки лица и фигуры записаны в tests/landmarks.json — модели не нужны)');
   const LM = await (await fetch('tests/landmarks.json')).json(), RT = PXRetouch;
   // Нарисованное «лицо» по точкам: кожа с крапом и пятнами, блик, глаза, радужки, брови, нос, губы, зубы; фон — сетка
   function facePic(W, H, places) {
@@ -1124,8 +2225,59 @@
     tab('adjust'); click('[data-act="adjgrp"][data-v="visual"]'); click('[data-act="vistool"][data-v="face"]'); click('[data-act="face-enh"]');
     await waitFor(() => { const o = E.doc.ops.find((x) => x.type === 'retouch' && !x.quick); return o && o.per[0].auto >= 0.5 && $('#busy').hidden; }, 10000, 'улучшение');
   });
+  await test('«Улучшить лицо» в «Настройке»: ползунок силы и выключение', async () => {
+    ok($('[data-in="fenh"]'), 'ползунок силы'); input('[data-in="fenh"]', 80, true);
+    let o = E.doc.ops.find((x) => x.type === 'retouch' && !x.quick); near(o.per[0].auto, 0.8, 1e-9, 'сила');
+    ok($('[data-act="vistool"][data-v="face"] i').textContent === '+80', 'значение на кнопке');
+    click('[data-act="face-off"]'); o = E.doc.ops.find((x) => x.type === 'retouch' && !x.quick); ok(!o || !o.per.some((p) => p && p.auto), 'выключено');
+    ok($('[data-act="face-enh"]') && !$('[data-in="fenh"]'), 'снова кнопка «Улучшить лицо»');
+  });
+  await test('Ретушь: на 100 % заметны тени (и оттенок по умолчанию, и на тёмной коже), «Кончик» и «Переносица»', async () => {
+    const sh = RT.MK.shadow, cnt = (base, per) => { rtSet(per); return diff(base, snapV(), 6).over; }, lid = (c, k) => [{ mk: { shadow: { c, k } } }];
+    await openFace(); rtSet(null); let base = snapV();
+    // мерило «заметно» — «Ширина носа» на 100 % (её видно хорошо)
+    const r = { noseW: cnt(base, [{ noseW: 1 }]), def: cnt(base, lid(sh[2][0][1], sh[3])), champ: cnt(base, lid('#e8c9a0', 1)),
+      tip: cnt(base, [{ noseTip: 1 }]), tipM: cnt(base, [{ noseTip: -1 }]), bridge: cnt(base, [{ noseBridge: 1 }]), bridgeM: cnt(base, [{ noseBridge: -1 }]) };
+    // та же картинка, но кожа тёмная
+    const { c, faces } = facePic(820, 1024, [[-567, 62, 2.4]]), x = c.getContext('2d'); x.globalCompositeOperation = 'multiply'; x.fillStyle = '#6a5040'; x.fillRect(0, 0, c.width, c.height);
+    await A.openBlob(await new Promise((res) => c.toBlob(res, 'image/png')), 'filters', 'ретушь'); await settle();
+    E.an.faces = faces; E.an.poses = []; E.rtFace = 0; E.rtAll = false; tab('retouch'); await settle(); rtSet(null); base = snapV();
+    Object.assign(r, { dDef: cnt(base, lid(sh[2][0][1], sh[3])), dChamp: cnt(base, lid('#e8c9a0', 1)), dPlum: cnt(base, lid('#6e3a5e', 1)), dChoc: cnt(base, lid('#5d3a2f', 1)) });
+    const low = Object.entries({ def: 0.3, champ: 0.4, tip: 0.4, tipM: 0.4, bridge: 0.4, bridgeM: 0.4, dDef: 0.3, dChamp: 0.4, dPlum: 0.4, dChoc: 0.3 }).filter(([k, q]) => r[k] < q * r.noseW);
+    ok(!low.length, 'почти не видно: ' + low.map(([k]) => k).join(', ') + ' ' + JSON.stringify(r));
+  });
   /* ===== нейросети (нужен интернет) ===== */
+  await test('Нейросети считаются в фоне; при сбое, зависании и «слепом» воркере — в основном потоке; память отдаётся (модели не нужны)', async () => {
+    const V = PX.vision, RW = window.Worker, run = PXVision.run, ms = Object.assign({}, V.MS), face = [[{ x: 0.1, y: 0.1 }, { x: 0.2, y: 0.2 }]], cv = U.canvas(40, 30), find = () => PX.beauty.detect(cv);
+    U.ctx(cv).fillRect(0, 0, 40, 30); let how = 'ok', main = face, fail = null, live = 0, n = 0, bad = '';
+    window.Worker = class { // поддельный воркер ведёт себя так, как сказано в how
+      constructor() { live++; this.on = true; setTimeout(() => { if (!this.on || how === 'не отвечает') return; if (how === 'не загрузился') return this.onerror({ message: how }); this.onmessage({ data: { ready: how !== 'без WebGL' } }); }); }
+      postMessage(q) {
+        if (q.kind !== 'face' || q.w !== 40 || q.h !== 30 || q.px.byteLength !== 4800) bad = 'неверный запрос';
+        setTimeout(() => { const say = (d) => this.on && this.onmessage({ data: Object.assign({ id: q.id }, d) }); if (how === 'ошибка') return say({ err: how }); say({ run: true }); if (how !== 'завис') say({ r: how === 'пусто' ? [] : face }); }, 5);
+      }
+      terminate() { this.on = false; live--; }
+    };
+    const close = PXVision.close; let closed = 0; PXVision.close = async () => { closed++; };
+    PXVision.run = async () => { n++; if (fail) throw fail; return main; };
+    try {
+      Object.assign(V.MS, { start: 60, run: 60, idle: 1e6 }); V.use('force');
+      ok((await find()).length === 1 && V.where() === 'worker' && !n && live === 1, 'ответ воркера'); how = 'пусто'; ok(!(await find()).length && !n, 'проверенному воркеру верим и без лиц');
+      V.free(); ok(!live && !V.loaded(), 'выгрузка закрывает воркер');
+      for (const h of ['без WebGL', 'не загрузился', 'не отвечает', 'ошибка', 'завис', 'пусто']) {
+        how = h; n = 0; V.use('force'); ok((await find()).length === 1 && V.where() === 'main' && n === 1 && !live, h + ': считает основной поток');
+        how = 'ok'; ok((await find()).length === 1 && n === 2 && !live, h + ': дальше — сразу там');
+      }
+      V.free(); ok(!closed, 'в основном потоке модели остаются: новая загрузка — ещё один контекст WebGL');
+      how = 'пусто'; main = []; n = 0; V.use('force'); await find(); await find(); ok(n === 1 && live === 1, 'лиц нет нигде: одна перепроверка, воркер остаётся');
+      how = 'ошибка'; fail = new Error('нет сети'); V.use('force'); let e = ''; try { await find(); } catch (x) { e = x.message; } ok(e === 'нет сети' && !live, 'ошибка дошла до интерфейса');
+      how = 'ok'; n = 0; const p = find(); V.free(); ok((await p).length === 1 && V.where() === 'worker' && !n, 'после сбоя сети воркер пробуется снова, выгрузка не прерывает расчёт');
+      V.MS.idle = 30; await find(); await waitFor(() => !live, 2000, 'выгрузка после простоя'); ok(!bad, bad);
+    } finally { window.Worker = RW; PXVision.run = run; PXVision.close = close; Object.assign(V.MS, ms); V.use('auto'); }
+  });
+  section('нейросети (нужен интернет)');
   /* ===== Этап 10: то, что было «реализовано, без автотеста» ===== */
+  section('Этап 10: то, что было «реализовано, без автотеста»');
   // касание в точку холста (px холста), а не в долях
   const ptrC = (type, x, y, id) => { const v = $('#view'); ptr(type, x / v.width, y / v.height, id); };
   await test('Рамка объекта: ✕ удаляет, +1 дублирует, ↻ поворачивает и масштабирует, боковой маркер растягивает', async () => {
@@ -1169,7 +2321,7 @@
     click('#b-undo'); ok(E.doc.layers.length === 1);
   });
   await test('Жесты: щипок — зум, два пальца — сдвиг, двойной тап — вписать', async () => {
-    if (!E.src) { await A.openBlob(await jpeg(900, 700), null, 'жесты'); await settle(); }
+    await A.openBlob(await jpeg(900, 700), null, 'жесты'); await settle(); // своё фото: текст под пальцем открыл бы «Текст»
     A.setTab(null); E.view = { z: 1, x: 0, y: 0 };
     const r0 = $('#view').getBoundingClientRect();
     const ptr = (type, xf, yf, id) => (type === 'pointerdown' ? document.elementFromPoint(r0.left + xf * r0.width, r0.top + yf * r0.height) || $('#stage') : $('#stage')).dispatchEvent(new PointerEvent(type, { pointerId: id, clientX: r0.left + xf * r0.width, clientY: r0.top + yf * r0.height, bubbles: true, isPrimary: id === 1 })); // экранные точки не зависят от зума
@@ -1184,7 +2336,8 @@
   });
   await test('Потеря WebGL-контекста: восстановление и та же картинка', async () => {
     if (!E.src) { await A.openBlob(await jpeg(900, 700), null, 'gl'); await settle(); }
-    withDoc((n) => { n.layers = []; n.color.filter = { id: PXFilters.LIST[6].id, k: 1 }; n.color.adj.exposure = 0.3; n.ops = [{ id: 'e', type: 'effect', fx: 'glow', s: 0.6 }]; }); await settle();
+    withDoc((n) => { n.layers = []; n.color.filter = { id: PXFilters.LIST[6].id, k: 1 }; n.color.adj.exposure = 0.3; n.ops = [{ id: 'e', type: 'effect', fx: 'glow', s: 0.6 }];
+      n.color.curves = { rgb: [[0, 0], [0.3, 0.15], [0.7, 0.9], [1, 1]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [1, 1]] }; }); await settle(); // кривая тоже загружается заново
     const before = U.canvas($('#view').width, $('#view').height); before.getContext('2d').drawImage($('#view'), 0, 0);
     const gl = A.pipe.gl, ctx = gl.c.getContext('webgl2') || gl.c.getContext('webgl'), ext = ctx.getExtension('WEBGL_lose_context'); ok(ext, 'расширение есть');
     ext.loseContext(); await waitFor(() => gl.lost, 3000, 'контекст потерян');
@@ -1193,6 +2346,21 @@
     const r = diff(before, $('#view'), 3); ok(r.over / r.n < 0.002, 'та же картинка ' + JSON.stringify(r));
     const ex = await A.exportNow({ format: 'jpeg' }); ok(ex.width === E.src.w, 'экспорт после восстановления');
     await PXDB.deleteProject(E.proj.id);
+  });
+
+  await test('Большой ползунок виден сразу, без прокрутки панели, в каждом инструменте', async () => {
+    if (innerWidth > innerHeight) return; // телефон боком: панель справа и листается
+    await A.openBlob(await jpeg(900, 1200), null, 'ползунки'); await settle(); const bad = [];
+    const see = (what) => { const s = $$('#panel label.sl').filter((l) => l.offsetHeight > 0)[0], p = $('#panel').getBoundingClientRect(); if (!s) return bad.push(what + ': ползунка нет'); const r = s.getBoundingClientRect(); if (r.top < p.top || r.bottom > p.bottom + 1) bad.push(`${what}: ${Math.round(r.top - p.top)}–${Math.round(r.bottom - p.top)} из ${Math.round(p.height)}`); };
+    tab('filters'); click('#panel .thumb[data-act="filter"]'); see('Фильтры');
+    tab('adjust'); for (const g of $$('#panel [data-act="adjgrp"]').map((b) => b.dataset.v)) { click(`[data-act="adjgrp"][data-v="${g}"]`); if ($('#panel label.sl')) see('Настройка: ' + g); }
+    click('[data-act="adjgrp"][data-v="color"]'); for (const t of ['hsl', 'grade']) { click(`[data-act="coltool"][data-v="${t}"]`); see('Цвет: ' + t); }
+    tab('crop'); see('Обрезка'); tab('effects'); click('#ethumbs [data-act="eff"]'); see('Эффекты'); click('[data-act="effmask"]'); see('Маска эффекта'); A.toolNo();
+    tab('draw'); for (const k of ['brush', 'erase']) { click(`[data-act="bkind"][data-v="${k}"]`); see('Рисунок: ' + k); }
+    tab('erase'); for (const m of ['brush', 'wand', 'spot', 'stamp', 'mosaic']) { click(`[data-act="rmmode"][data-v="${m}"]`); see('Удаление: ' + m); }
+    tab('reshape'); see('Пластика'); tab('cutout'); for (const m of ['quick', 'add']) { click(`[data-act="cuttool"][data-v="${m}"]`); see('Вырезка: ' + m); } A.toolNo();
+    tab('shapes'); click('[data-act="shape"][data-v="star"]'); see('Фигуры'); A.toolNo(); tab('frame'); see('Рамки'); A.toolNo();
+    ok(!bad.length, bad.join(' | '));
   });
 
   if (withModels) {
@@ -1224,6 +2392,8 @@
 
   try { if (E.proj) await PXDB.deleteProject(E.proj.id); } catch (e) {}
   A.closeEditor();
+  // тестовая база со всеми черновиками тестов больше не нужна (база пользователя не трогалась)
+  try { await A.refreshProjects(); await PXDB.dropTest(); } catch (e) {}
   const passed = results.filter((r) => r.ok).length, failed = results.length - passed;
   window.__TEST__ = { passed, failed, results };
   const box = document.createElement('div');

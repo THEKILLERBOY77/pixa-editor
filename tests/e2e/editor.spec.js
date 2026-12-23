@@ -1,6 +1,6 @@
 // Сценарии пользователя в редакторе (WebKit, iPhone 15 Pro, с эмуляцией лимитов canvas Safari iOS).
-const { test, expect } = require('@playwright/test');
-const { makeJpeg, withOrientation, fixture, watchErrors, openPhoto, saveAndGetSize, IOS_LIMITS, tool } = require('./helpers');
+const { test, expect } = require('./helpers');
+const { makeJpeg, withOrientation, fixture, watchErrors, openPhoto, saveAndGetSize, IOS_LIMITS, tool, expectLikePreview } = require('./helpers');
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(IOS_LIMITS); });
 const go = (page) => page.goto('index.html?nosw');
@@ -36,8 +36,14 @@ test('все инструменты открываются из сетки на 
   const file = fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200));
   await go(page); await openPhoto(page, file);
   await expect(page.locator('#panel .tl[data-tab]')).toHaveCount(15);
+  // подсказка про сетку: видна при первом показе, не закрывает кнопки на фото и исчезает, когда инструмент открыт
+  const hint = page.locator('#toast', { hasText: 'Выберите инструмент' });
+  await expect(hint).toBeVisible();
+  const clear = await page.evaluate(() => { const t = document.querySelector('#toast').getBoundingClientRect(); return ['#b-layers', '#b-cmp'].every((s) => document.querySelector(s).getBoundingClientRect().top >= t.bottom); });
+  expect(clear, 'подсказка не закрывает «Слои» и «глаз»').toBe(true);
   for (const t of ['templates', 'filters', 'adjust', 'crop', 'effects', 'text', 'draw', 'erase', 'reshape', 'cutout', 'bg', 'overlay', 'shapes', 'frame']) {
     await page.locator(`#panel .tl[data-tab="${t}"]`).tap();
+    await expect(hint).toBeHidden();
     await expect(page.locator('#tbar')).toBeVisible();
     await expect(page.locator('#panel .tl')).toHaveCount(0);
     await page.locator(t.length % 2 ? '#t-ok' : '#t-no').tap();
@@ -112,6 +118,7 @@ test('экспорт 12 Мп (4032×3024) в оригинальном разре
   await tool(page, 'filters');
   await page.locator('[data-act="filter"][data-v="vivid"]').click();
   expect(await saveAndGetSize(page)).toEqual([4032, 3024]);
+  await expectLikePreview(page, 4, 5); // содержимое файла = превью (по блокам), фильтр в файле есть
   expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
 });
 
@@ -136,6 +143,7 @@ test('экспорт 48 Мп (8064×6048) в оригинальном разре
   const t0 = Date.now();
   expect(await saveAndGetSize(page)).toEqual([8064, 6048]);
   test.info().annotations.push({ type: 'export-48mp', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
+  await expectLikePreview(page, 4, 10);
   // результат действительно декодируется и имеет полный размер
   const dims = await page.evaluate(async () => {
     const r = PXApp.E.lastExport, head = new Uint8Array(await r.blob.slice(0, 4096).arrayBuffer());
@@ -163,6 +171,7 @@ test('экспорт 48 Мп с удалением, штампом, заплат
   const t0 = Date.now();
   expect(await saveAndGetSize(page)).toEqual([8064, 6048]);
   test.info().annotations.push({ type: 'export-48mp-remove', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
+  await expectLikePreview(page, 4); // правки местные: на градиенте почти не меняют кадр — проверяем только совпадение с превью
   expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
 });
 
@@ -189,6 +198,7 @@ test('экспорт 48 Мп с вырезкой, фоном-текстурой,
   const t0 = Date.now();
   expect(await saveAndGetSize(page)).toEqual([8064, 6048]);
   test.info().annotations.push({ type: 'export-48mp-layers', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
+  await expectLikePreview(page, 4, 20);
   expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
 });
 
@@ -211,6 +221,7 @@ test('экспорт 48 Мп с ретушью: образ, макияж, фор
   const t0 = Date.now();
   expect(await saveAndGetSize(page)).toEqual([8064, 6048]);
   test.info().annotations.push({ type: 'export-48mp-retouch', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
+  await expectLikePreview(page, 4, 0.5);
   expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
 });
 
@@ -235,6 +246,7 @@ test('экспорт 48 Мп с текстами (дуга, вертикаль, 
   const t0 = Date.now();
   expect(await saveAndGetSize(page)).toEqual([8064, 6048]);
   test.info().annotations.push({ type: 'export-48mp-text', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
+  await expectLikePreview(page, 4, 8);
   expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
 });
 
@@ -254,6 +266,7 @@ test('экспорт 48 Мп со всеми тяжёлыми настройка
   const t0 = Date.now();
   expect(await saveAndGetSize(page)).toEqual([8064, 8064]);
   test.info().annotations.push({ type: 'export-48mp-heavy', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
+  await expectLikePreview(page, 12); // зерно и шумодав зависят от разрешения — порог выше
   expect(await page.evaluate(() => window.__iosLimitHits)).toBe(0);
 });
 

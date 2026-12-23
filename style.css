@@ -1,4 +1,7 @@
 :root{
+  /* --ph: высота нижней области (панель + ✕/✓) — одна для сетки и всех инструментов, поэтому фото не прыгает.
+     308 px — столько нужно, чтобы разделы, параметры и большой ползунок были видны сразу, без прокрутки */
+  --ph:clamp(308px,36vh,320px);
   --bg:#000; --bg2:#111113; --bg3:#1d1d21; --bg4:#2a2a30; --line:#26262c; --tx:#f4f4f6; --tx2:#8e8e96;
   --ac:#c8f53d; --ac-tx:#0b0d00; --danger:#ff5a6e;
   --safe-t:env(safe-area-inset-top,0px); --safe-b:env(safe-area-inset-bottom,0px);
@@ -29,14 +32,18 @@ button:disabled{opacity:.3}
 .proj{position:relative;background:var(--bg2);border-radius:12px;overflow:hidden;aspect-ratio:1;border:1px solid var(--line)}
 .proj img{width:100%;height:100%;object-fit:cover;display:block}
 .proj small{position:absolute;left:6px;bottom:5px;font-size:10px;background:#000a;padding:2px 6px;border-radius:8px}
-.proj .del{position:absolute;right:4px;top:4px;width:26px;height:26px;border-radius:13px;background:#000a;font-size:13px}
+.proj .del{position:absolute;right:0;top:0;width:44px;height:44px;border-radius:50%;border:9px solid transparent;background:#000a;background-clip:padding-box;font-size:13px}
 .hint{color:var(--tx2);font-size:12px;margin-top:22px}
+.sa .hint{display:none} /* в установленном приложении подсказка «На экран Домой» не нужна */
+@media (display-mode:standalone){.hint{display:none}}
 
 /* верх */
 .top{display:flex;align-items:center;gap:8px;padding:calc(var(--safe-t) + 6px) 12px 6px;flex:none}
-button.ic{min-width:40px;height:40px;border-radius:20px;font-size:20px;display:grid;place-items:center}
-button.txt{height:36px;padding:0 12px;border-radius:18px;background:var(--bg3);font-size:14px}
-button.pri{height:36px;padding:0 18px;border-radius:18px;background:var(--ac);color:var(--ac-tx);font-weight:700;font-size:15px}
+/* кнопки не меньше 44 px для пальца; видимая «пилюля» меньше — прозрачная рамка (background-clip) */
+button.ic{min-width:44px;height:44px;border-radius:22px;font-size:20px;display:grid;place-items:center}
+button.txt{height:44px;padding:0 12px;border:4px solid transparent;border-left:0;border-right:0;border-radius:18px/22px;background:var(--bg3);background-clip:padding-box;font-size:14px}
+button.pri{height:44px;padding:0 18px;border:4px solid transparent;border-left:0;border-right:0;border-radius:18px/22px;background:var(--ac);background-clip:padding-box;color:var(--ac-tx);font-weight:700;font-size:15px;white-space:nowrap}
+button.pri.wide{height:48px;border:0;border-radius:14px}
 button.ghost{background:var(--bg3);border-radius:14px;padding:12px}
 .wide{width:100%;height:48px;border-radius:14px;margin-top:8px}
 
@@ -59,28 +66,40 @@ button.ghost{background:var(--bg3);border-radius:14px;padding:12px}
 #crop .h1{top:33.3%;left:0;right:0;height:1px}#crop .h2{top:66.6%;left:0;right:0;height:1px}
 
 /* панель инструмента */
-#panel{flex:none;background:var(--bg2);border-top:1px solid var(--line);padding:10px 0 6px;height:clamp(196px,30vh,240px);overflow-y:auto;overscroll-behavior:contain}
+#panel{flex:none;background:var(--bg2);border-top:1px solid var(--line);padding:0 0 6px;height:calc(var(--ph) - 52px);overflow-y:auto;overscroll-behavior:contain}
+/* ниже есть ещё — край панели растворяется */
+#panel.more{-webkit-mask-image:linear-gradient(#000 calc(100% - 24px),transparent);mask-image:linear-gradient(#000 calc(100% - 24px),transparent)}
 .pp{padding:0 14px}
-.scroll{display:flex;gap:8px;overflow-x:auto;padding:2px 14px 8px;scrollbar-width:none}
+.scroll{display:flex;gap:6px;overflow-x:auto;padding:2px 14px;scrollbar-width:none}
 .scroll::-webkit-scrollbar{display:none}
-.chip{flex:none;padding:8px 14px;border-radius:18px;background:var(--bg3);color:var(--tx);font-size:13px;white-space:nowrap;border:1px solid transparent;position:relative}
-.chip.on{border-color:var(--ac);color:var(--ac)}
+.scroll:has(> .sw){gap:2px}
+/* ряд уходит за край — край растворяется (подсказка, что ряд листается) */
+.fr{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 40px),transparent)}
+.fl{-webkit-mask-image:linear-gradient(90deg,transparent,#000 40px);mask-image:linear-gradient(90deg,transparent,#000 40px)}
+.fl.fr{-webkit-mask-image:linear-gradient(90deg,transparent,#000 40px,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(90deg,transparent,#000 40px,#000 calc(100% - 40px),transparent)}
+.chip{flex:none;display:inline-flex;align-items:center;justify-content:center;min-height:44px;min-width:44px;padding:0 14px;border:6px solid transparent;border-left:0;border-right:0;border-radius:16px/22px;background:var(--bg3);background-clip:padding-box;color:var(--tx);font-size:13px;white-space:nowrap;position:relative}
+.chip.on{box-shadow:inset 0 0 0 1px var(--ac);color:var(--ac)}
+/* категории — это разделы (заливка), а «Нет» и другие переключатели — салатовая обводка */
+.chip.on:is([data-act="fcat"],[data-act="tcat"],[data-act="ttplcat"],[data-act="tfcat"],[data-act="bpcat"]){box-shadow:none;background-color:var(--bg4);color:var(--tx);font-weight:600}
+.chip[data-act="fedit"]{order:-2}
+.chip[data-act="filter"][data-v="none"]{order:-1;margin-right:9px}
+.chip[data-act="filter"][data-v="none"]::before{content:"";position:absolute;right:-8px;top:6px;bottom:6px;width:1px;background:var(--bg4)}
 .chip.dot::after{content:"";position:absolute;top:5px;right:6px;width:5px;height:5px;border-radius:50%;background:var(--ac)}
 .chip .x{margin-left:6px;opacity:.7}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}
-.sl{display:flex;align-items:center;gap:10px;color:var(--tx2);font-size:13px;margin:6px 0}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:2px 0}
+.sl{display:flex;align-items:center;gap:10px;color:var(--tx2);font-size:13px;margin:1px 0}
 .sl span{min-width:96px}
 .sl b{min-width:34px;text-align:right;color:var(--tx);font-weight:600;font-variant-numeric:tabular-nums}
-input[type=range]{flex:1;-webkit-appearance:none;appearance:none;height:28px;background:transparent;min-width:0}
+input[type=range]{flex:1;-webkit-appearance:none;appearance:none;height:32px;background:transparent;min-width:0}
 input[type=range]::-webkit-slider-runnable-track{height:3px;background:var(--bg4);border-radius:2px}
 input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;margin-top:-9.5px;border-radius:50%;background:#fff;box-shadow:0 1px 4px #0008}
-.note{color:var(--tx2);font-size:12px;margin:6px 0}
-.thumb{flex:none;width:66px;text-align:center;font-size:11px;color:var(--tx2)}
+.note{color:var(--tx2);font-size:12px;margin:4px 0}
+.thumb{flex:none;align-self:flex-start;width:66px;text-align:center;font-size:11px;color:var(--tx2)}
 .thumb canvas{width:66px;height:66px;border-radius:10px;display:block;border:2px solid transparent;background:#222}
 .thumb.on canvas{border-color:var(--ac)}
 .thumb.on{color:var(--tx)}
-.sw{flex:none;width:30px;height:30px;border-radius:50%;border:2px solid #fff4}
-.sw.on{border-color:#fff;box-shadow:0 0 0 2px var(--ac)}
+.sw{flex:none;width:44px;height:44px;border-radius:50%;border:4px solid transparent;background-clip:padding-box!important;box-shadow:inset 0 0 0 2px #fff4}
+.sw.on{box-shadow:inset 0 0 0 2.5px var(--ac),inset 0 0 0 4.5px var(--bg2)}
 .emo{display:grid;grid-auto-flow:column;grid-template-rows:repeat(3,46px);gap:2px;overflow-x:auto;padding:0 10px 6px}
 .emo button{font-size:30px;width:46px;height:46px}
 .tool{flex:none;width:100px;background:var(--bg3);border-radius:16px;padding:12px 8px;text-align:center;display:flex;flex-direction:column;gap:4px;align-items:center}
@@ -94,7 +113,7 @@ textarea#txt{width:100%;background:var(--bg3);border:1px solid var(--line);color
 #sheet h3{margin:2px 0 12px;font-size:17px}
 #sheet img{width:100%;max-height:38vh;object-fit:contain;border-radius:10px;background:#000;-webkit-user-select:auto;-webkit-touch-callout:default}
 .seg{display:flex;background:var(--bg3);border-radius:12px;padding:3px;gap:3px;margin:6px 0 12px}
-.seg button{flex:1;height:36px;border-radius:9px;font-size:14px;color:var(--tx2)}
+.seg button{flex:1;height:44px;border-radius:9px;font-size:14px;color:var(--tx2);white-space:nowrap}
 .seg button.on{background:var(--bg4);color:var(--tx);font-weight:600}
 .lbl{color:var(--tx2);font-size:13px;margin-top:6px}
 .progress{height:6px;background:var(--bg4);border-radius:3px;overflow:hidden;margin:14px 0 6px}
@@ -102,26 +121,31 @@ textarea#txt{width:100%;background:var(--bg3);border:1px solid var(--line);color
 .layers{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
 .lrow{display:flex;align-items:center;gap:8px;background:var(--bg3);border-radius:12px;padding:6px 8px;border:1px solid transparent}
 .lrow.on{border-color:var(--ac)}
-.lrow .hd{width:30px;height:34px;display:grid;place-items:center;color:var(--tx2);touch-action:none;font-size:18px}
+.lrow .hd{width:36px;height:44px;display:grid;place-items:center;color:var(--tx2);touch-action:none;font-size:18px}
 .lrow .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
 .lrow .nm small{color:var(--tx2);margin-left:6px}
-.lrow button.t{width:34px;height:34px;border-radius:10px;font-size:16px}
+.lrow button.t{width:44px;height:44px;border-radius:12px;font-size:16px}
 .lrow.drag{opacity:.85;box-shadow:0 6px 20px #000c;position:relative;z-index:2}
-select{background:var(--bg3);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:8px;font:inherit}
+/* 16 px — иначе iOS увеличивает страницу при вводе; свой вид — тёмный во всех браузерах */
+select{-webkit-appearance:none;appearance:none;min-height:44px;background:var(--bg3) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%238e8e96' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 12px center;color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:8px 34px 8px 12px;font:16px -apple-system,BlinkMacSystemFont,sans-serif;min-width:0}
 .btns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}
-.btns button{height:42px;border-radius:12px;background:var(--bg3);font-size:14px}
+.btns button{height:44px;border-radius:12px;background:var(--bg3);font-size:14px}
 .btns button.danger{color:var(--danger)}
 
-#toast{pointer-events:none;position:fixed;left:50%;top:calc(var(--safe-t) + 60px);transform:translateX(-50%);background:#222;border:1px solid var(--line);padding:10px 16px;border-radius:14px;z-index:80;max-width:88%;text-align:center}
+/* подсказки — внизу, над панелью инструмента: не закрывают фото, ряд пакета и верхние кнопки */
+#toast{pointer-events:none;position:fixed;left:50%;bottom:calc(var(--safe-b) + 24px);transform:translateX(-50%);background:#222;border:1px solid var(--line);padding:10px 16px;border-radius:14px;z-index:80;max-width:88%;width:max-content;text-align:center;box-shadow:0 4px 18px #000a}
+#editor:not(.hidden) ~ #toast{bottom:calc(var(--ph) + var(--safe-b) + 64px)} /* выше кнопок «Слои» и «глаз» */
+#sheet:not(.hidden) ~ #toast,#collage:not(.hidden) ~ #toast{bottom:auto;top:calc(var(--safe-t) + 60px)}
 #busy{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;z-index:70;-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);text-align:center;padding:20px}
 #busy .bar{width:220px;height:6px;background:#fff2;border-radius:3px;overflow:hidden}
 #busy .bar i{display:block;height:100%;width:0;background:var(--ac)}
 .spin{width:34px;height:34px;border-radius:50%;border:3px solid #fff3;border-top-color:var(--ac);animation:sp .8s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
 
-/* коллаж */
-#cstage{flex:1;min-height:0;display:grid;place-items:center;padding:8px}
-#ccv{max-width:100%;max-height:100%;background:#fff;touch-action:none}
+/* коллаж: размер холста в CSS задаёт collage.js (fit) — весь холст над панелью при любой пропорции и вкладке */
+#cstage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:8px;overflow:hidden}
+#ccv{flex:none;display:block;max-width:100%;max-height:100%;background:#fff;touch-action:none}
+#sheet .wide.danger{color:var(--danger)}
 #cpanel{flex:none;background:var(--bg2);border-top:1px solid var(--line);padding:10px 0 calc(var(--safe-b) + 10px)}
 .lay{flex:none;width:52px;height:52px;border-radius:8px;background:var(--bg3);border:2px solid transparent;padding:3px}
 .lay.on{border-color:var(--ac)}
@@ -131,6 +155,9 @@ select{background:var(--bg3);color:var(--tx);border:1px solid var(--line);border
 .tool.sel{background:var(--bg4)}
 #crop.fine{background-image:linear-gradient(#ffffff30 1px,transparent 1px),linear-gradient(90deg,#ffffff30 1px,transparent 1px);background-size:12.5% 12.5%}
 #curve{width:100%;max-width:420px;aspect-ratio:600/360;display:block;margin:6px auto;border-radius:10px;touch-action:none}
+/* кривые — крупно поверх фото (в панели остаются каналы); над кнопками «Слои» и глазом */
+.ovl.cbox{left:12px;right:12px;top:10px;bottom:62px;display:grid;place-items:center;pointer-events:none}
+.cbox #curve{width:auto;height:auto;max-width:100%;max-height:100%;margin:0;pointer-events:auto;box-shadow:0 0 0 1px #ffffff26}
 input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)}
 
 .inp{width:100%;background:var(--bg3);border:1px solid var(--line);color:var(--tx);border-radius:12px;padding:12px;font:16px -apple-system,sans-serif;margin:6px 0 10px;-webkit-user-select:text;user-select:text}
@@ -140,15 +167,19 @@ input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#
 /* ===== новый интерфейс редактора: сетка инструментов, режим инструмента ✕/✓ ===== */
 .top button.ic{color:var(--tx)}
 .top button.ic svg{display:block}
-.ovl{position:absolute;bottom:10px;display:flex;gap:8px;z-index:3}
-.ovl.l{left:12px}.ovl.r{right:12px}
-.fab{height:36px;padding:0 12px;border-radius:18px;background:rgba(29,29,33,.9);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);display:flex;align-items:center;gap:6px;font-size:13px;color:var(--tx)}
+.ovl{position:absolute;bottom:10px;display:flex;gap:6px;z-index:3;transition:opacity .15s}
+.ovl.l{left:10px}.ovl.r{right:10px}
+/* палец на фото (кисть, рамка, сдвиг) — кнопки на фото бледнеют и не мешают; в обрезке их нет (ручки рамки свободны) */
+#editor.painting .ovl.l,#editor.painting .ovl.r{opacity:.25;pointer-events:none}
+#editor[data-tab="crop"] .ovl.l,#editor[data-tab="crop"] .ovl.r{visibility:hidden}
+.fab{height:44px;padding:0 13px;border-radius:22px;background:rgba(29,29,33,.9);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);display:flex;align-items:center;gap:6px;font-size:13px;color:var(--tx)}
 .fab.sq{width:44px;padding:0;justify-content:center}
 .fab.on{color:var(--ac);box-shadow:inset 0 0 0 1.5px var(--ac)}
 .fab b{color:var(--ac);font-weight:600}
-.tgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;padding:2px 10px}
-.tl{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 0;min-height:56px;border-radius:14px;color:var(--tx);font-size:12px}
-.tl svg{color:#e9e9ee}
+/* сетка инструментов: 4 колонки × 4 ряда, целиком в панели без прокрутки */
+.tgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px 4px;padding:2px 8px}
+.tl{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;padding:6px 0 5px;min-height:58px;border-radius:14px;color:var(--tx);font-size:12px;line-height:1.15}
+.tl svg{color:#e9e9ee;width:24px;height:24px}
 .tl:active{background:var(--bg3)}
 .tl.dot{position:relative}.tl.dot::after{content:"";position:absolute;top:8px;right:calc(50% - 20px);width:6px;height:6px;border-radius:3px;background:var(--ac)}
 #tbar{flex:none;display:flex;align-items:center;height:52px;padding:0 6px;background:var(--bg2);border-top:1px solid var(--line)}
@@ -156,22 +187,50 @@ input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#
 #tbar #t-ok{color:var(--ac)}
 #tbar b{flex:1;text-align:center;font-size:16px}
 .safe-b{flex:none;height:var(--safe-b);background:var(--bg2)}
-.segs{display:flex;gap:4px;overflow-x:auto;padding:0 12px 8px;scrollbar-width:none}
+.segs{display:flex;gap:2px;overflow-x:auto;padding:0 10px 2px;scrollbar-width:none}
 .segs::-webkit-scrollbar{display:none}
-.sg{flex:none;padding:7px 12px;border-radius:15px;font-size:13px;color:var(--tx2)}
-.sg.on{background:var(--bg4);color:var(--tx);font-weight:600}
-.prm{flex:none;width:70px;display:flex;flex-direction:column;align-items:center;gap:5px;font-size:11px;color:var(--tx2);white-space:nowrap}
-.prm i{width:46px;height:46px;border-radius:23px;background:var(--bg3);display:grid;place-items:center;font-style:normal;color:var(--tx);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
-.prm span{max-width:70px;overflow:hidden;text-overflow:ellipsis}
+/* разделы — «пилюли» 32 px в кнопке высотой 44 px */
+.sg{flex:none;height:44px;padding:0 13px;border:6px solid transparent;border-left:0;border-right:0;border-radius:16px/22px;background-clip:padding-box;font-size:13px;color:var(--tx2);white-space:nowrap}
+.sg.on{background-color:var(--bg4);color:var(--tx);font-weight:600}
+/* главный ряд разделов закреплён сверху панели — не уезжает при прокрутке */
+#panel > .head{position:sticky;top:0;z-index:2;background:var(--bg2);padding-top:0;padding-bottom:2px}
+/* вложенный уровень — вкладки с подчёркиванием, а не «пилюли» */
+.segs.sub{gap:4px;padding:0 12px}
+.segs.sub .sg{min-width:44px;padding:0 4px;border-radius:0;font-size:13px}
+.segs.sub .sg.on{background:none;color:var(--tx);box-shadow:inset 0 -2px 0 var(--ac)}
+/* параметр: значок (или значение, если изменён) и подпись в две строки */
+.prm{flex:none;width:72px;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:11px;line-height:1.15;color:var(--tx2)}
+.prm i{flex:none;width:44px;height:44px;border-radius:22px;background:var(--bg3);display:grid;place-items:center;font-style:normal;color:var(--tx);font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.prm span{max-width:72px;min-height:2.3em;text-align:center;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;-webkit-hyphens:auto;hyphens:auto}
 .prm.set i{background:#2a3312;color:var(--ac)}
 .prm.on{color:var(--ac)}.prm.on i{box-shadow:0 0 0 2px var(--ac)}
 .prm svg{display:block}
+.prm i .lk{width:26px;height:26px;border-radius:50%;box-shadow:inset 0 0 0 1.5px #fff3}
+/* действия в ряду параметров (Авто, Сбросить всё) — пунктир и разделитель */
+.prm.pa i{background:none;box-shadow:inset 0 0 0 1.5px var(--bg4)}
+.psep{flex:none;width:1px;margin:8px 2px 30px;background:var(--bg4)}
 .sl.big span{min-width:84px}
-.acts{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0}
+/* несколько ползунков: вкладки-названия со значениями и один большой ползунок */
+.sgt{display:flex;gap:2px;overflow-x:auto;margin:0 -14px;padding:0 10px;scrollbar-width:none}
+.sgt::-webkit-scrollbar{display:none}
+.sgt button{flex:none;height:44px;min-width:44px;padding:0 6px;font-size:12px;color:var(--tx2);white-space:nowrap}
+.sgt button b{margin-left:5px;font-weight:600;color:var(--tx2);font-variant-numeric:tabular-nums}
+.sgt button.on{color:var(--tx);box-shadow:inset 0 -2px 0 var(--ac)}.sgt button.on b{color:var(--ac)}
+.sl.off{display:none}
+.sgrp > .sl > span{display:none}
+.acts{display:flex;gap:6px;flex-wrap:wrap;margin:2px 0}
 .card i svg{display:block}
-#panel.home{height:auto;overflow:visible;padding:8px 0 4px}
-#panel.tall{height:auto;min-height:clamp(196px,30vh,240px);max-height:min(430px,54vh)}
+#panel.home{height:var(--ph);overflow:hidden;padding:4px 0}
+#panel.home .tgrid{height:100%;grid-auto-rows:minmax(58px,1fr)}
 #ethumbs .thumb{line-height:1.2}
+#ethumbs .thumb canvas{height:54px;object-fit:cover} /* ниже ещё ряд параметров и ползунок */
+/* быстрая правка: 5 пунктов на всю ширину, подписи в 2 строки */
+.qrow .prm{flex:1 1 0;width:auto;min-width:0}
+.qrow .prm span{max-width:none;white-space:normal;text-align:center;line-height:1.2}
+/* «⋯» на своём шаблоне (редактор и галерея): переименовать или удалить */
+.thumb.tpl,.tg{position:relative}
+.tmore{position:absolute;top:3px;right:3px;width:28px;height:28px;border-radius:14px;background:rgba(0,0,0,.62);color:#fff;font-style:normal;font-size:16px;line-height:26px;text-align:center}
+.tmore::after{content:'';position:absolute;inset:-8px}
 #solving{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:rgba(20,20,24,.85);color:var(--tx);font-size:13px;padding:7px 14px;border-radius:16px;z-index:5;pointer-events:none}
 #solving::before{content:'';display:inline-block;width:10px;height:10px;margin-right:8px;border-radius:50%;border:2px solid var(--ac);border-right-color:transparent;animation:spin .8s linear infinite;vertical-align:-1px}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -180,7 +239,7 @@ input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#
 #bthumbs .thumb{line-height:1.2}
 #sv-done img.chk{background:repeating-conic-gradient(#ccc 0 25%,#fff 0 50%) 0 0/16px 16px}
 /* ===== этап 7: текст и рисунок ===== */
-.tgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:0 12px 8px}
+.ttgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:0 12px 8px}
 .tt{background:#2a2a2e;border-radius:10px;border:2px solid transparent;padding:0;overflow:hidden;aspect-ratio:180/84}
 .tt canvas{width:100%;height:100%;display:block}
 .tt:active{border-color:var(--ac)}
@@ -200,7 +259,7 @@ input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#
 .cwheel{position:relative;width:260px;max-width:80vw;aspect-ratio:1;margin:6px auto 10px;touch-action:none}
 .cwheel canvas{width:100%;height:100%;display:block;border-radius:50%}
 #whm{position:absolute;width:18px;height:18px;margin:-9px 0 0 -9px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 0 1px #0008;pointer-events:none}
-.tin{width:100%;box-sizing:border-box;background:var(--bg3);color:var(--tx);border:1px solid #fff2;border-radius:10px;padding:9px 12px;font-size:15px}
+.tin{width:100%;box-sizing:border-box;background:var(--bg3);color:var(--tx);border:1px solid #fff2;border-radius:10px;padding:10px 12px;font-size:16px}
 #txt{font-size:16px}
 
 /* этап 9: главный экран, проекты, галерея шаблонов, коллаж, пакетная обработка */
@@ -213,17 +272,51 @@ input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#
 .pj{background:var(--bg2);border:1px solid var(--line);border-radius:14px;overflow:hidden;text-align:left;position:relative}
 .pj img{width:100%;aspect-ratio:1;object-fit:cover;display:block;background:var(--bg3)}
 .pj .meta{padding:7px 9px 9px;display:flex;flex-direction:column;gap:2px}.pj .meta b{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pj .meta small{color:var(--tx2);font-size:11px}
-.pj .more{position:absolute;right:6px;top:6px;width:30px;height:30px;border-radius:15px;background:#000b;color:#fff;font-size:16px}
+.pj .more{position:absolute;right:0;top:0;width:44px;height:44px;border-radius:50%;border:7px solid transparent;background:#000b;background-clip:padding-box;color:#fff;font-size:16px}
 #tg-cats{padding:4px 12px 8px;flex:none}
 .tg-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px}
 .tg{background:var(--bg2);border-radius:12px;overflow:hidden;text-align:center;border:1px solid var(--line)}
 .tg canvas,.tg img{width:100%;aspect-ratio:4/5;display:block;object-fit:cover;background:var(--bg3)}.tg span{display:block;font-size:12px;padding:5px 4px 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lay.free{font-size:20px;color:var(--tx);display:grid;place-items:center}
-.tx{flex:none;width:64px;text-align:center;background:none;padding:0}.tx canvas{width:56px;height:56px;border-radius:10px;border:2px solid transparent;display:block;margin:0 auto}.tx.on canvas{border-color:var(--ac)}.tx span{font-size:10px;color:var(--tx2);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tx{flex:none;align-self:flex-start;width:64px;text-align:center;background:none;padding:0}.tx canvas{width:56px;height:56px;border-radius:10px;border:2px solid transparent;display:block;margin:0 auto}.tx.on canvas{border-color:var(--ac)}.tx span{font-size:10px;line-height:1.2;color:var(--tx2);margin-top:3px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 #cpanel{max-height:44vh;overflow-y:auto}
+#cpanel.more{-webkit-mask-image:linear-gradient(#000 calc(100% - 24px),transparent);mask-image:linear-gradient(#000 calc(100% - 24px),transparent)}
 #batch{flex:none;display:flex;align-items:center;gap:8px;padding:4px 10px 6px;background:var(--bg)}
 #batch .bth{display:flex;gap:6px;overflow-x:auto;flex:1;scrollbar-width:none}#batch .bth::-webkit-scrollbar{display:none}
 #batch .bt{flex:none;width:44px;height:44px;border-radius:9px;overflow:hidden;border:2px solid transparent;position:relative;padding:0;background:var(--bg3)}
 #batch .bt.on{border-color:var(--ac)}#batch .bt canvas{width:100%;height:100%;object-fit:cover;display:block}
 #batch .bt i{position:absolute;right:2px;bottom:2px;width:9px;height:9px;border-radius:5px;background:#ffd60a;box-shadow:0 0 0 1.5px #000}
-#batch .seg{margin:0;flex:none}#batch .seg button{padding:6px 9px;font-size:12px}
+#batch .seg{margin:0;flex:none}#batch .seg button{padding:0 10px;font-size:13px;white-space:nowrap}
+
+/* узкие экраны (iPhone SE, «Увеличенный» вид): верхний ряд и «Сохранить» помещаются целиком */
+@media (max-width:360px){
+  .top{gap:2px;padding-left:4px;padding-right:8px}
+  #b-save{padding:0 12px;font-size:14px}
+  .fab{padding:0 10px}
+  .qrow{gap:2px;padding:2px 6px}
+  .chip{padding:0 11px}
+}
+/* самые низкие экраны: ряды плотнее, чтобы ползунок помещался, а фото оставалось крупным */
+@media (max-height:600px) and (orientation:portrait){
+  :root{--ph:286px}
+  #ethumbs .thumb canvas{height:38px}
+  .prm{gap:2px}.prm i{width:38px;height:38px}.prm.on i{box-shadow:inset 0 0 0 2px var(--ac)}
+  .scroll,#panel > .head{padding-top:0;padding-bottom:0}
+  .sgt button,.segs.sub .sg{height:40px}
+  .segs:not(.sub) > .sg{height:40px;border-width:4px 0;border-radius:16px/20px}
+  .sw{width:40px;height:40px}
+  #cpanel{max-height:300px;padding-top:4px;padding-bottom:calc(var(--safe-b) + 4px)}
+  #cpanel .lbl{margin-top:0}
+  .tx canvas{width:44px;height:44px}
+  #panel.more{-webkit-mask-image:linear-gradient(#000 calc(100% - 12px),transparent);mask-image:linear-gradient(#000 calc(100% - 12px),transparent)}
+}
+/* телефон боком: панель справа от фото, фото не сжимается в полоску */
+@media (orientation:landscape) and (max-height:540px){
+  #editor{display:grid;grid-template-columns:minmax(0,1fr) min(380px,48vw);grid-template-rows:auto auto minmax(0,1fr) auto auto;padding:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)}
+  #editor > .top,#batch{grid-column:1/-1}
+  #stage{grid-column:1;grid-row:3/6}
+  #panel,#panel.home{grid-column:2;grid-row:3;height:auto;min-height:0;border-left:1px solid var(--line)}
+  #tbar{grid-column:2;grid-row:4;border-left:1px solid var(--line)}
+  #editor > .safe-b{grid-column:2;grid-row:5}
+  #editor:not(.hidden) ~ #toast{bottom:calc(var(--safe-b) + 16px);left:calc((100vw - min(380px,48vw)) / 2)}
+}

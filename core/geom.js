@@ -132,7 +132,7 @@
   // Прямоугольники
   const R = {
     clamp: (r, W, H) => { const x0 = Math.max(0, r.x), y0 = Math.max(0, r.y), x1 = Math.min(W, r.x + r.w), y1 = Math.min(H, r.y + r.h); return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) }; },
-    expand: (r, m) => ({ x: r.x - m, y: r.y - m, w: r.w + 2 * m, h: r.h + 2 * m }),
+    expand: (r, m, my = m) => ({ x: r.x - m, y: r.y - my, w: r.w + 2 * m, h: r.h + 2 * my }), // запас m по x и my по y
     key: (r) => `${r.x},${r.y},${r.w},${r.h}`,
   };
   root.PXGeom = { M, P3, chain, defGeo, info, frame, rotate, flip, R, keystone };

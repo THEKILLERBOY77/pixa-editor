@@ -1,4 +1,4 @@
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('./helpers');
 const { watchErrors } = require('./helpers');
 
 test('главный экран открывается без ошибок', async ({ page }) => {
@@ -17,6 +17,21 @@ test('манифест, иконки и все файлы Service Worker дос�
   const sw = await (await request.get('sw.js')).text();
   const list = JSON.parse(sw.match(/SHELL = (\[[^\]]+\])/)[1].replace(/'/g, '"'));
   for (const f of list) expect((await request.get(f)).ok(), f).toBeTruthy();
+  // всё, что грузит страница, есть в оболочке: скрипты, стили, воркеры и их importScripts
+  const html = await (await request.get('index.html')).text(), need = [...html.matchAll(/<(?:script|link)[^>]+(?:src|href)="([^"]+)"/g)].map((m) => m[1]);
+  const workers = ['core/inpaint.worker.js', 'core/encode.worker.js', 'core/vision.worker.js']; need.push(...workers);
+  for (const w of workers) for (const m of (await (await request.get(w)).text()).matchAll(/importScripts\(([^)]*)\)/g)) for (const s of m[1].match(/'[^']+'/g) || []) need.push(new URL(s.slice(1, -1), 'http://x/' + w).pathname.slice(1));
+  expect(need.filter((f) => !list.includes(f))).toEqual([]);
+  // версия на странице и в Service Worker одна: по ней воркеры берутся из кэша без ожидания сети
+  expect((await (await request.get('util.js')).text()).match(/PX\.VER = '([^']+)'/)[1]).toBe(sw.match(/const VER = '([^']+)'/)[1]);
+  // каждый шрифт из fonts.json и все файлы MediaPipe (оба варианта wasm) на месте
+  const fj = list.find((u) => u.endsWith('fonts.json')), dir = fj.replace(/fonts\.json$/, '');
+  const faces = (await (await request.get(fj)).json()).flatMap((f) => f.faces.map((x) => dir + x.file));
+  expect(faces.length).toBeGreaterThan(100);
+  const mp = JSON.parse(sw.match(/MP = (\[[^\]]+\])/)[1].replace(/'/g, '"'));
+  const all = [...faces, ...mp, ...mp.filter((u) => u.includes('/wasm/')).map((u) => u.replace('wasm_internal', 'wasm_nosimd_internal'))];
+  const bad = []; for (const f of all) if (!(await request.get(f)).ok()) bad.push(f);
+  expect(bad).toEqual([]);
 });
 
 // Не проверка, а замер возможностей движка: результаты пишутся в отчёт и нужны для архитектуры (тайлы, WebGL2).

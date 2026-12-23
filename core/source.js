@@ -11,7 +11,17 @@
     }
     const url = URL.createObjectURL(blob);
     try { const img = new Image(); img.src = url; await img.decode(); return img; }
+    catch (e) { console.warn(e); throw new Error('Не удалось открыть файл: это не фото или файл повреждён'); }
     finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+  }
+  // Есть ли в картинке прозрачные точки (просмотр полосами, до первой найденной)
+  function alphaIn(c) {
+    const x = c.getContext('2d'), W = c.width, H = c.height, band = Math.max(1, Math.floor(262144 / W));
+    for (let y = 0; y < H; y += band) {
+      const d = x.getImageData(0, y, W, Math.min(band, H - y)).data;
+      for (let i = 3; i < d.length; i += 4) if (d[i] < 255) return true;
+    }
+    return false;
   }
   const dims = (im) => [im.naturalWidth || im.width, im.naturalHeight || im.height];
   const close = (im) => { try { im && im.close && im.close(); } catch (e) {} };
@@ -65,6 +75,8 @@
       px.setTransform(...root.PXGeom.M.mul(root.PXGeom.M.S(s.proxy.width / s.w, s.proxy.height / s.h), s.m));
       px.drawImage(im, 0, 0);
       close(im);
+      // прозрачность самого файла (PNG, WebP, HEIC с альфой) — такое фото сохраняется только в PNG
+      s.hasAlpha = !/jpe?g/i.test(s.type) && alphaIn(s.proxy);
       return s;
     }
     // Полное разрешение для экспорта. Обязательно вызвать .release() у результата.

@@ -1,4 +1,4 @@
-// Кисти рисования: 12 стилей, кисти-узоры (64 SVG-мотива в 7 категориях), текстовые кисти, ластик.
+// Кисти рисования: 12 стилей, кисти-узоры (66 SVG-мотивов в 7 категориях), текстовые кисти, ластик.
 // Всё случайное — от зерна штриха (st.seed), а позиции считаются вдоль всего штриха, поэтому тайлы совпадают.
 (function (root) {
   'use strict';
@@ -114,13 +114,13 @@
   const TEXTS = [
     ['love', 'Любовь', 'любовь ♥ ', 'pacifico', '#ff3b5c', null],
     ['hello', 'Привет', 'привет! ', 'caveat', '#ffffff', { color: '#ff4d6d', w: 0.12 }],
-    ['wow', 'WOW', 'WOW ', 'russo-one', '#ffd43b', { color: '#000000', w: 0.1 }],
+    ['wow', 'Вау!', 'ВАУ! ', 'russo-one', '#ffd43b', { color: '#000000', w: 0.1 }],
     ['haha', 'Ха-ха', 'ха-ха ', 'neucha', '#ffffff', { color: '#4dabf7', w: 0.12 }],
     ['ny', 'С Новым годом', 'С Новым годом ✦ ', 'lobster', '#ffffff', { color: '#c92a2a', w: 0.1 }],
     ['winter', 'Зима', 'зима ❄ ', 'comfortaa', '#e7f5ff', { color: '#1c7ed6', w: 0.1 }],
     ['stars', 'Звёзды', '★ ☆ ', 'system', '#ffd43b', null],
     ['meow', 'Мяу', 'мяу ', 'pangolin', '#ffa94d', { color: '#ffffff', w: 0.12 }],
-    ['vibe', 'Vibe', 'good vibes ', 'great-vibes', '#ffffff', null],
+    ['vibe', 'Вайб', 'хороший вайб ', 'great-vibes', '#ffffff', null],
     ['retro', 'Ретро', 'РЕТРО ', 'press-start-2p', '#ff6bcb', { color: '#2b0040', w: 0.08 }],
     ['mood', 'Настроение', 'настроение ', 'marck-script', '#ffe066', null],
     ['yes', 'Да!', 'ДА! ', 'dela-gothic-one', '#51cf66', { color: '#ffffff', w: 0.1 }],

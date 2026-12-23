@@ -1,5 +1,5 @@
 // Память и отклик: аудит больших canvas при экспорте 48 Мп и скорость перерисовки превью при движении ползунка.
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('./helpers');
 const { makeJpeg, fixture, openPhoto, saveAndGetSize, IOS_LIMITS } = require('./helpers');
 
 // Каждый canvas ≥ 4 Мп запоминается со стеком; после экспорта смотрим, какие не обнулены (width = 0 освобождает память сразу)

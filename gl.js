@@ -16,10 +16,15 @@ vec3 rgb2hsv(vec3 c){vec4 K=vec4(0.,-1./3.,2./3.,-1.);vec4 p=mix(vec4(c.bg,K.wz)
   return vec3(abs(q.z+(q.w-q.y)/(6.*d+e)),d/(q.x+e),q.x);}
 vec3 hsv2rgb(vec3 c){vec4 K=vec4(1.,2./3.,1./3.,3.);vec3 p=abs(fract(c.xxx+K.xyz)*6.-K.www);return c.z*mix(K.xxx,clamp(p-K.xxx,0.,1.),c.y);}
 vec3 screen(vec3 a,vec3 b){return 1.-(1.-a)*(1.-clamp(b,0.,1.));}
+vec3 softL(vec3 a,vec3 b){a=clamp(a,0.,1.);vec3 d=mix(((16.*a-12.)*a+4.)*a,sqrt(a),step(.25,a));return mix(a-(1.-2.*b)*a*(1.-a),a+(2.*b-1.)*(d-a),step(.5,b));}
 `;
   // Гауссово размытие по одной оси. uR — радиус (сигма*2) в px текстуры; до 24 отсчётов в каждую сторону.
-  const FS_BLUR = COMMON + `uniform sampler2D tex;uniform vec2 uDir,uSize;uniform float uR;
-void main(){vec2 uv=gl_FragCoord.xy/uSize;float sig=max(.5,uR*.5);float st=max(1.,uR/12.);
+  // Узкое (сигма < 1 px) — готовые веса uW (центр, ±1, ±2, ±3): выборки гауссианы на целых px при такой сигме
+  // режут мелкую деталь заметно слабее настоящего размытия, и резкость в превью выходила мягче экспорта.
+  const FS_BLUR = COMMON + `uniform sampler2D tex;uniform vec2 uDir,uSize;uniform float uR;uniform vec4 uW;
+void main(){vec2 uv=gl_FragCoord.xy/uSize;
+  if(uW.x>0.){vec2 d=uDir/uSize;gl_FragColor=texture2D(tex,uv)*uW.x+(texture2D(tex,uv+d)+texture2D(tex,uv-d))*uW.y+(texture2D(tex,uv+2.*d)+texture2D(tex,uv-2.*d))*uW.z+(texture2D(tex,uv+3.*d)+texture2D(tex,uv-3.*d))*uW.w;return;}
+  float sig=max(.5,uR*.5);float st=max(1.,uR/12.);
   vec4 acc=vec4(0.);float wsum=0.;
   for(int i=-24;i<=24;i++){float x=float(i)*st;if(abs(x)>uR*1.5+.5)continue;float w=exp(-x*x/(2.*sig*sig));
     acc+=texture2D(tex,uv+uDir*x/uSize)*w;wsum+=w;}
@@ -39,7 +44,7 @@ void main(){vec2 p=vec2(gl_FragCoord.x,uOut.y-gl_FragCoord.y);vec3 q=uGi*vec3(p,
   vec4 c=texture2D(tex,vec2(ip.x/uImg.x,1.-ip.y/uImg.y));gl_FragColor=vec4(c.rgb*c.a,c.a);}`;
 
   const FS_FINAL = COMMON + `
-uniform sampler2D tex,texB1,texB2,texL,texLB,texGlow,texHal,texRay,texCurve,texLUT;
+uniform sampler2D tex,texB0,texB1,texB2,texL,texLB,texGlow,texHal,texRay,texCurve,texLUT;
 uniform float uLutK,uLutN;
 // 3D LUT: атлас (N*N)×N, срез по синему; билинейно внутри среза + линейно между срезами = трилинейно
 vec3 lut3d(vec3 c){float n=uLutN;vec3 s=clamp(c,0.,1.)*(n-1.);float z0=floor(s.b),z1=min(z0+1.,n-1.),fz=s.b-z0;
@@ -55,7 +60,7 @@ uniform vec3 shTint,hiTint,uAir;
 uniform vec3 uHsl[8];
 uniform vec3 gSh,gMid,gHi;
 uniform vec4 uPt[8];uniform vec4 uPtA[8];uniform vec3 uPtC[8];uniform float uNP;
-uniform vec4 uShine;uniform vec4 uRayP;uniform vec3 uRayC;uniform vec4 uAmb;uniform vec3 uAmbC;
+uniform vec4 uShine;uniform vec4 uRayP;uniform vec3 uRayC;uniform vec4 uAmb;uniform vec3 uAmbC;uniform float uAmbM;
 vec2 toUV(vec2 ip){return vec2((ip.x-uT.x)/uT.z,1.-(ip.y-uT.y)/uT.w);}
 vec2 gUV(vec2 ip){vec2 g=ip/uI.zw;return vec2(g.x,1.-g.y);}
 vec3 fillAt(vec2 p){ // заливка рамки/холста
@@ -65,6 +70,7 @@ vec3 fillAt(vec2 p){ // заливка рамки/холста
   // размытая копия фото, растянутая на весь кадр (cover)
   vec2 a=uFF/uI.zw;float sc=max(a.x,a.y);vec2 q=(fr-.5)*a/sc+.5;
   return texture2D(texLB,vec2(q.x,1.-q.y)).rgb*.85;}
+uniform sampler2D texClahe;uniform float uClaheK; // CLAHE: таблицы яркости 8×8 участков кадра (256×64)
 void main(){
   vec2 p=vec2(uO.x+gl_FragCoord.x,uO.y+uO.w-gl_FragCoord.y);
   vec2 ip=p-uI.xy;
@@ -82,7 +88,9 @@ void main(){
   vec3 b1=texture2D(texB1,uv).rgb;
   if(blurOn>0.) c=texture2D(texB2,uv).rgb;
   if(denoise>0.){float e=length(c-b1);c=mix(c,b1,denoise*(1.-smoothstep(.02,.14,e)));}
-  if(refine!=0.){vec3 d=c-b1;c+=d*refine*1.3*smoothstep(.006,.03,length(d));}
+  // порог «Детализации» — по детали крупнее px превью (texB0): иначе на экспорте его открывает мелочь, которой в превью нет,
+  // и сохранённое фото выходило заметно «детальнее» превью
+  if(refine!=0.){vec3 d=c-b1;c+=d*refine*1.3*smoothstep(.006,.03,length(texture2D(texB0,uv).rgb-b1));}
   if(sharpen>0.){c+=clamp((c-b1)*sharpen*2.2,-.15,.15);}
   if(uHd>0.){c+=clamp((c-b1)*uHd,-.08,.08);}
   if(uLutK>0.){c=clamp(c,0.,1.);c=mix(c,lut3d(c),uLutK);} // фильтр — до настроек: настройки действуют поверх
@@ -91,6 +99,10 @@ void main(){
   float l=lum(c);
   float lc=structure+localC;
   if(lc!=0.){float mid=1.-abs(l-.5)*1.6;c+=(l-lum(lb.rgb))*lc*1.6*clamp(mid,0.,1.);}
+  if(uClaheK>0.){vec2 tq=clamp(vec2(g.x,1.-g.y)*8.-.5,0.,7.),t0=floor(tq),fq=tq-t0,t1=min(t0+1.,7.);float lv=clamp(l,0.,1.)*255./256.+.5/256.;
+    float qa=texture2D(texClahe,vec2(lv,(t0.y*8.+t0.x+.5)/64.)).r,qb=texture2D(texClahe,vec2(lv,(t0.y*8.+t1.x+.5)/64.)).r,
+      qc=texture2D(texClahe,vec2(lv,(t1.y*8.+t0.x+.5)/64.)).r,qd=texture2D(texClahe,vec2(lv,(t1.y*8.+t1.x+.5)/64.)).r;
+    c+=(mix(mix(qa,qb,fq.x),mix(qc,qd,fq.x),fq.y)-l)*uClaheK;}
   if(dehaze>0.){float dk=min(lb.r,min(lb.g,lb.b));float tr=max(1.-.9*dehaze*dk/max(.05,max(uAir.r,max(uAir.g,uAir.b))),.3);c=(c-uAir)/tr+uAir;}
   else if(dehaze<0.){c=mix(c,uAir*.9+.08,-dehaze*.45);}
   c*=pow(2.,exposure*1.5);
@@ -137,7 +149,8 @@ void main(){
   if(uShine.x>0.){vec3 gl=texture2D(texGlow,g).rgb;vec3 tn=mix(vec3(1.),uShine.y>0.?vec3(1.,.85,.6):vec3(.7,.85,1.),abs(uShine.y));c=screen(c,gl*uShine.x*1.05*tn);}
   if(halation>0.){vec3 h=texture2D(texHal,g).rgb;c+=lum(h)*halation*vec3(1.,.28,.12)*1.4;}
   if(uRayP.x>0.){vec3 r=texture2D(texRay,g).rgb;c=screen(c,lum(r)*uRayP.x*1.1*uRayC);}
-  if(uAmb.w>0.){vec2 asp=vec2(uI.z/max(uI.z,uI.w),uI.w/max(uI.z,uI.w));vec2 d=(ip/uI.zw-uAmb.xy)*asp;float k=exp(-dot(d,d)/(2.*uAmb.z*uAmb.z));c=screen(c,uAmbC*k*uAmb.w*.8);}
+  if(uAmb.w>0.){vec2 asp=vec2(uI.z/max(uI.z,uI.w),uI.w/max(uI.z,uI.w));vec2 d=(ip/uI.zw-uAmb.xy)*asp;float k=exp(-dot(d,d)/(2.*uAmb.z*uAmb.z));
+    if(uAmbM>.5)c=mix(c,softL(c,uAmbC),min(1.,k*uAmb.w));else c=screen(c,uAmbC*k*uAmb.w*.8);} // «мягкий свет» / «экран»
   if(leaks>0.){vec2 n=ip/uI.zw;vec3 lc1=hsv2rgb(vec3(leakHue,.75,1.)),lc2=hsv2rgb(vec3(fract(leakHue+.08),.65,1.));
     float a1=exp(-pow(n.x+.05,2.)/.04-pow(n.y-.3,2.)/.2),a2=exp(-pow(n.x-1.02,2.)/.03-pow(n.y-.05,2.)/.08);c=screen(c,(lc1*a1+lc2*a2*.8)*leaks);}
   if(canvasTex>0.){float sc=max(1.5,uLong/2600.*(1.+canvasScale*3.));vec2 q=fp/sc;
@@ -165,11 +178,27 @@ void main(){
     'sharpen', 'structure', 'refine', 'denoise', 'grain', 'grainSize', 'grainColor', 'canvasTex', 'canvasScale', 'halation', 'leaks', 'leakHue', 'vignette', 'vigSize', 'vigSoft', 'ca', 'distortion', 'splitAmt', 'localC'];
   const HSL_KEYS = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'];
 
+  const nz = (v, d) => (v == null ? d : v); // 0 — тоже значение (свет у края кадра, размер 0)
+  // Веса узкого размытия (сигма < 1 px): гауссиана, ограниченная полосой пикселя, — h[n] = 1/π ∫₀^π exp(−σ²ω²/2)·cos(nω) dω.
+  // Её отклик на мелкую деталь — как у настоящего размытия, поэтому резкость/детализация превью (σ ≈ 0,5 px)
+  // совпадает с уменьшенным экспортом (σ 0,8–1,6 px). Сигма → 0 — без размытия; сигма ≥ 1 — обычные выборки (uW.x = 0).
+  const TAPS = new Map();
+  function narrowTaps(sig) {
+    if (sig >= 1) return [0, 0, 0, 0];
+    const key = Math.round(sig * 1000); let t = TAPS.get(key); if (t) return t;
+    t = [0, 0, 0, 0]; const K = 96;
+    for (let i = 0; i < K; i++) { const w = ((i + 0.5) / K) * Math.PI, g = Math.exp(-sig * sig * w * w / 2); for (let n = 0; n < 4; n++) t[n] += g * Math.cos(n * w) / K; }
+    const sum = t[0] + 2 * (t[1] + t[2] + t[3]); t = t.map((v) => v / sum); TAPS.set(key, t); return t;
+  }
   // Радиусы в px для масштаба s (long — длинная сторона кадра G в полном разрешении)
-  const radii = (p, long, s) => ({
-    b1: Math.max(1, (long * s) / 2600),                       // резкость/детали/шумоподавление
-    b2: p.blur > 0 ? Math.max(1, p.blur * 0.012 * long * s) : 0, // гауссово размытие (до 1,2 % кадра)
-  });
+  const radii = (p, long, s) => {
+    const q = (long * s) / 2560; // px вывода на px превью (~2560 px по длинной стороне)
+    return {
+      b1: Math.max(1, (long * s) / 2600),                          // резкость/детали/шумоподавление
+      b2: p.blur > 0 ? Math.max(1, p.blur * 0.012 * long * s) : 0, // гауссово размытие (до 1,2 % кадра)
+      b0: q > 1 ? 0.5 * Math.sqrt(q * q - 1) : 0,                  // без детали мельче px превью — по ней порог «Детализации»
+    };
+  };
 
   class Engine {
     constructor(canvas) {
@@ -178,10 +207,21 @@ void main(){
       this.gl = canvas.getContext('webgl2', o) || canvas.getContext('webgl', o);
       if (!this.gl) throw new Error('WebGL недоступен');
       this.isGL2 = typeof WebGL2RenderingContext !== 'undefined' && this.gl instanceof WebGL2RenderingContext;
-      this.lost = false; this.src = null;
-      canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.lost = true; });
-      canvas.addEventListener('webglcontextrestored', () => { this.lost = false; this.init(); if (this.src) this.setImage(this.src); this.gKey = null; if (this.onRestore) this.onRestore(); });
+      // gen растёт при каждой потере и восстановлении: всё, что загружено в контекст раньше, надо загрузить снова
+      this.lost = false; this.src = null; this.gen = 0;
+      canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.lost = true; this.gen++; });
+      canvas.addEventListener('webglcontextrestored', () => { this.lost = false; this.gen++; this.init(); if (this.src && this.src.width) this.setImage(this.src); this.gKey = null; if (this.onRestore) this.onRestore(); });
       this.init();
+    }
+    // Контекст потерян (событие могло ещё не прийти — спрашиваем сам контекст)
+    isLost() { return this.lost || this.gl.isContextLost(); }
+    // Ждёт восстановления контекста не дольше ms. true — можно рисовать.
+    ready(ms = 5000) {
+      if (!this.isLost()) return Promise.resolve(true);
+      return new Promise((res) => {
+        const on = () => done(true), done = (v) => { clearTimeout(t); this.c.removeEventListener('webglcontextrestored', on); res(v); }, t = setTimeout(() => done(!this.isLost()), ms);
+        this.c.addEventListener('webglcontextrestored', on);
+      });
     }
     init() {
       const gl = this.gl;
@@ -193,8 +233,8 @@ void main(){
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
       this.T = {}; this.fb = gl.createFramebuffer(); this.gKey = null;
-      for (const k of ['src', 'b1', 'b2', 'tmp', 'L', 'LB', 'glow', 'hal', 'ray', 'gtmp', 'curve', 'one', 'warp', 'lut']) this.T[k] = this.newTex();
-      this.lutKey = null; this.lutOn = 0;
+      for (const k of ['src', 'b0', 'b1', 'b2', 'tmp', 'L', 'LB', 'glow', 'hal', 'ray', 'gtmp', 'curve', 'one', 'warp', 'lut']) this.T[k] = this.newTex();
+      this.lutKey = null; this.lutOn = 0; this.curveKey = null; this.curveOn = 0; // после восстановления LUT и кривая загружаются заново
       this.upload('one', null, 1, 1, new Uint8Array([0, 0, 0, 255]));
       this.T.curve.w = 0;
     }
@@ -219,7 +259,7 @@ void main(){
     blur(from, to, w, h, r) {
       const gl = this.gl, pr = this.P.blur; gl.useProgram(pr);
       this.alloc('tmp', w, h); this.alloc(to, w, h);
-      gl.uniform2f(this.u(pr, 'uSize'), w, h); gl.uniform1f(this.u(pr, 'uR'), r);
+      gl.uniform2f(this.u(pr, 'uSize'), w, h); gl.uniform1f(this.u(pr, 'uR'), r); gl.uniform4fv(this.u(pr, 'uW'), narrowTaps(r * 0.5));
       this.target(this.T.tmp, w, h); this.bindTex(pr, 0, 'tex', this.T[from]); gl.uniform2f(this.u(pr, 'uDir'), 1, 0); this.draw();
       this.target(this.T[to], w, h); this.bindTex(pr, 0, 'tex', this.T.tmp); gl.uniform2f(this.u(pr, 'uDir'), 0, 1); this.draw();
     }
@@ -230,6 +270,7 @@ void main(){
     setGlobal(Lc, p, key, ext = true) {
       if (this.lost) return;
       if (ext) this.extGlobal = true;
+      if (p.claheK > 0) { const t = this.T.clahe || (this.T.clahe = this.newTex()); if (t.key !== key) { this.upload('clahe', null, 256, 64, claheLUT(Lc)); t.key = key; } }
       const k = key + '|' + JSON.stringify([p.shine, p.halation > 0, p.ray]);
       if (k === this.gKey) return; this.gKey = k;
       const gl = this.gl, w = Lc.width, h = Lc.height, long = Math.max(w, h);
@@ -265,13 +306,15 @@ void main(){
       const rr = radii(p, v.long, v.s);
       // узкие размытия тайла
       this.blur('src', 'b1', tw, th, rr.b1);
+      const b0 = p.refine && rr.b0 > 0.1; if (b0) this.blur('src', 'b0', tw, th, rr.b0); else this.alloc('b0', 1, 1); // в превью B0 — сам кадр
       if (rr.b2) this.blur('src', 'b2', tw, th, rr.b2); else this.alloc('b2', 1, 1);
       if (!this.extGlobal && this.src) this.setGlobal(this.src, p, 'self' + this.srcId, false); // миниатюры: карты по самой картинке
       if (this.c.width !== v.O.w || this.c.height !== v.O.h) { this.c.width = v.O.w; this.c.height = v.O.h; }
       const pr = this.P.fin; gl.useProgram(pr);
       this.target(null, v.O.w, v.O.h);
       const T = this.T;
-      [['tex', T.src], ['texB1', T.b1], ['texB2', T.b2], ['texL', T.L], ['texLB', T.LB], ['texGlow', T.glow], ['texHal', T.hal], ['texRay', T.ray], ['texCurve', this.curveOn ? T.curve : T.one], ['texLUT', this.lutOn ? T.lut : T.one]].forEach(([n, t], i) => this.bindTex(pr, i, n, t));
+      [['tex', T.src], ['texB0', b0 ? T.b0 : T.src], ['texB1', T.b1], ['texB2', T.b2], ['texL', T.L], ['texLB', T.LB], ['texGlow', T.glow], ['texHal', T.hal], ['texRay', T.ray], ['texCurve', this.curveOn ? T.curve : T.one], ['texLUT', this.lutOn ? T.lut : T.one]].forEach(([n, t], i) => this.bindTex(pr, i, n, t));
+      this.bindTex(pr, 11, 'texClahe', p.claheK > 0 && T.clahe ? T.clahe : T.one); gl.uniform1f(this.u(pr, 'uClaheK'), p.claheK > 0 && T.clahe ? p.claheK : 0);
       const U4 = (n, a, b, c, d) => gl.uniform4f(this.u(pr, n), a, b, c, d), U1 = (n, a) => gl.uniform1f(this.u(pr, n), a);
       U4('uO', v.O.x, v.O.y, v.O.w, v.O.h); U4('uI', v.I.x, v.I.y, v.I.w, v.I.h); U4('uT', v.T.x, v.T.y, v.T.w, v.T.h);
       const f = v.frame || [0, 0, 0, 0], f2 = v.frame2 || [0, 0, 0];
@@ -288,7 +331,7 @@ void main(){
       gl.uniform4fv(this.u(pr, 'uPt[0]'), P4); gl.uniform4fv(this.u(pr, 'uPtA[0]'), A4); gl.uniform3fv(this.u(pr, 'uPtC[0]'), C3); U1('uNP', pts.length);
       const sh = p.shine || { k: 0 }; U4('uShine', sh.k || 0, sh.warm || 0, 0, 0);
       const ry = p.ray || { k: 0 }; U4('uRayP', ry.k || 0, 0, 0, 0); v3('uRayC', ry.col || [1, 0.95, 0.8]);
-      const am = p.amb || { k: 0 }; U4('uAmb', am.x || 0.5, am.y || 0.3, 0.1 + (am.size || 0.5) * 0.5, am.k || 0); v3('uAmbC', am.col || [1, 0.85, 0.6]);
+      const am = p.amb || { k: 0 }; U4('uAmb', nz(am.x, 0.5), nz(am.y, 0.3), 0.1 + nz(am.size, 0.5) * 0.5, am.k || 0); v3('uAmbC', am.col || [1, 0.85, 0.6]); U1('uAmbM', am.mode === 'soft' ? 1 : 0);
       gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
       this.draw();
     }
@@ -307,10 +350,22 @@ void main(){
       gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); this.draw();
       return this.c;
     }
-    // Запас по краю тайла (px в масштабе s): резкость/размытие/дисторсия/аберрация
-    static margin(p, long, s, gw, gh) {
-      const rr = radii(p || {}, long, s), R = Math.hypot(gw * s, gh * s) / 2;
-      return Math.ceil(Math.max(rr.b1 * 1.6, rr.b2 * 1.6) + Math.abs((p && p.distortion) || 0) * R + Math.abs((p && p.ca) || 0) * 0.004 * R) + 3;
+    // Участок кадра (px масштаба s; кадр gw×gh в этом масштабе), который шейдер читает, чтобы вывести прямоугольник r:
+    // с дисторсией и аберрацией точки r пересчитываются так же, как в шейдере (сетка с шагом ≤ 8 px, запас на шаг),
+    // плюс запас на размытия резкости/деталей. Не обрезан по кадру.
+    static srcRect(p, r, gw, gh, s, long) {
+      p = p || {}; const rr = radii(p, long, s), pad = Math.ceil(Math.max(rr.b1, rr.b2) * 1.6) + 3, d = p.distortion || 0, k = (p.ca || 0) * 0.004;
+      if (!d && !k) return { x: r.x - pad, y: r.y - pad, w: r.w + 2 * pad, h: r.h + 2 * pad };
+      const cx = gw / 2, cy = gh / 2, R = Math.hypot(cx, cy), nx = Math.max(1, Math.ceil(r.w / 8)), ny = Math.max(1, Math.ceil(r.h / 8));
+      let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+      for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) {
+        const vx = (r.x + (r.w * i) / nx - cx) / R, vy = (r.y + (r.h * j) / ny - cy) / R, r2 = vx * vx + vy * vy;
+        const f = (d > 0 ? (1 + d * r2) / (1 + d) : 1 + d * r2) * R;
+        for (const q of [1, 1 + k, 1 - k]) { const X = cx + vx * f * q, Y = cy + vy * f * q; if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y; }
+      }
+      const e = pad + (1 + 3 * Math.abs(d)) * Math.max(r.w / nx, r.h / ny) + 2; // между узлами сетки точка уходит не дальше шага × растяжение
+      const X0 = Math.floor(x0 - e), Y0 = Math.floor(y0 - e);
+      return { x: X0, y: Y0, w: Math.ceil(x1 + e) - X0, h: Math.ceil(y1 + e) - Y0 };
     }
   }
 
@@ -344,15 +399,32 @@ void main(){
   }
 
   // Итоговые параметры для шейдера из doc.color. info — геометрия (для точек выборочной коррекции).
+  // CLAHE по уменьшенной копии кадра: 8×8 участков, гистограмма яркости с ограничением (2× среднего, излишек
+  // раздаётся поровну), накопленная сумма → таблица 256 значений на участок. Строка текстуры — участок (сверху вниз, слева направо).
+  function claheLUT(Lc) {
+    const k = Math.min(1, 256 / Math.max(Lc.width, Lc.height)), w = Math.max(8, Math.round(Lc.width * k)), h = Math.max(8, Math.round(Lc.height * k));
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const x = cv.getContext('2d', { willReadFrequently: true }); x.drawImage(Lc, 0, 0, w, h);
+    const d = x.getImageData(0, 0, w, h).data, out = new Uint8Array(256 * 64 * 4), hist = new Float32Array(256); cv.width = 0;
+    for (let ty = 0; ty < 8; ty++) for (let tx = 0; tx < 8; tx++) {
+      hist.fill(0); let n = 0;
+      for (let y = Math.floor((ty * h) / 8); y < Math.floor(((ty + 1) * h) / 8); y++) for (let xx = Math.floor((tx * w) / 8); xx < Math.floor(((tx + 1) * w) / 8); xx++) { const i = (y * w + xx) * 4; hist[Math.min(255, Math.round(d[i] * 0.2126 + d[i + 1] * 0.7152 + d[i + 2] * 0.0722))]++; n++; }
+      const lim = Math.max(1, (2 * n) / 256); let ex = 0; for (let v = 0; v < 256; v++) if (hist[v] > lim) { ex += hist[v] - lim; hist[v] = lim; }
+      const add = ex / 256, row = (ty * 8 + tx) * 1024; let cum = 0;
+      for (let v = 0; v < 256; v++) { cum += hist[v] + add; const o = row + v * 4; out[o] = out[o + 1] = out[o + 2] = Math.round((255 * cum) / Math.max(1, n)); out[o + 3] = 255; }
+    }
+    return out;
+  }
   function colorParams(color, info, src) {
     color = color || {};
     const adj = color.adj || {}, fid = color.filter && color.filter.id, f = fid && fid !== 'none' ? PXFilters.get(fid) : null, k = color.filter ? color.filter.k : 1, out = {};
     for (const key of KEYS) out[key] = adj[key] || 0;
+    out.vigSize = nz(adj.vigSize, 0.5); out.vigSoft = nz(adj.vigSoft, 0.5); // как показывают ползунки, пока их не трогали
     // фильтр: LUT + «добавки» (зерно, виньетка, выцветание), всё масштабируется силой
     out.lutId = f ? fid : null; out.lutK = f ? k : 0;
     if (f) { out.grain += f.extras.grain * k; out.vignette += f.extras.vignette * k; out.fade += f.extras.fade * k; }
     // умная коррекция — добавки к параметрам
     const sm = color.smart; if (sm && sm.d) for (const key in sm.d) out[key] = (out[key] || 0) + sm.d[key] * (sm.k == null ? 1 : sm.k);
+    if (sm && sm.mode === 'local') out.claheK = 0.5 * (sm.k == null ? 1 : sm.k); // «Локальный контраст» — слабый CLAHE
     // быстрая правка (экран после выбора фото)
     const q = color.quick || {};
     if (q.auto && q.autoD) for (const key in q.autoD) out[key] = (out[key] || 0) + q.autoD[key] * q.auto;
