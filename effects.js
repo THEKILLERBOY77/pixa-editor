@@ -14,6 +14,10 @@
 // Операция эффекта в документе: { type:'effect', fx, s, opacity?, p:{a,b,c}, col:[c1,c2], text, lut, mask:{mode:'only'|'erase', strokes} }.
 // Сила s: у смешиваемых (mix) — доля эффекта; у остальных на 0..0,2 эффект плавно проявляется, дальше растут его размеры;
 // s = 0 — фото без изменений. opacity — непрозрачность шага (0..1). Фильтр в стеке — такой же шаг: fx:'filter', lut:id.
+//
+// Считает видеочип (core/fxgl.js: каждая операция BASE повторена шейдером). Код BASE здесь — эталон и запасной путь:
+// WebGL 2 нет, контекст потерян, не хватило видеопамяти, мелкая миниатюра. Меняете операцию — меняйте в обоих местах
+// (встроенные тесты сравнивают их на каждом эффекте).
 (function () {
   const U = PX.U;
   const LOW = 1024;
@@ -87,13 +91,17 @@
     };
     return pass(pass(B, 1), 1 / n);
   }
-  // рисование на участке средствами canvas (частицы, блики, текст) в координатах кадра
+  // рисование на участке средствами canvas (частицы, блики, текст) в координатах кадра; B.cv — участок уже на холсте (core/fxgl.js)
   function draw(B, o, fn, composite) {
-    const c = Buf.canvas(B), x = c.getContext('2d');
-    x.translate(-o.ox, -o.oy); if (composite) x.globalCompositeOperation = composite;
-    fn(x); const r = Buf.of(c); c.width = 0; return r;
+    const c = B.cv || Buf.canvas(B), x = c.getContext('2d');
+    x.save(); x.translate(-o.ox, -o.oy); if (composite) x.globalCompositeOperation = composite;
+    fn(x); x.restore(); if (B.cv) return B;
+    const r = Buf.of(c); c.width = 0; return r;
   }
   const inView = (o, B, cx, cy, r) => cx + r >= o.ox && cx - r <= o.ox + B.w && cy + r >= o.oy && cy - r <= o.oy + B.h;
+  // полосы глитча: [начало, высота (px кадра), сдвиг в px или вид]; полосы не складываются — действует последняя
+  const rowBands = (P, o) => { const rnd = U.rng(P.seed || 7), out = []; for (let i = 0; i < Math.round(P.n); i++) out.push([rnd() * o.fh, (P.thin ? 0.002 + rnd() * 0.012 : 0.01 + rnd() * 0.06) * o.fh, (rnd() - 0.5) * 2 * P.amt * o.fw]); return out; };
+  const stripeBands = (P, o) => { const rnd = U.rng(P.seed || 11), out = []; for (let i = 0; i < Math.round(P.n); i++) out.push([rnd() * o.fh, (0.004 + rnd() * 0.03) * o.fh, Math.floor(rnd() * 4)]); return out; };
   function rgba(h, a) { const [r, g, b] = hex(h); return `rgba(${r},${g},${b},${a})`; }
 
   /* ===================== клетки: пиксели, полосы, мозаика, кристаллы, ASCII ===================== */
@@ -416,8 +424,8 @@
       const o = env.o, g = cellGrid(P), C = cellColors(g, env), cs = g.sx * o.unit, ramp = ' .:-=+*#%@';
       // +1 клетка с каждой стороны: глиф чуть шире клетки и может заходить на соседний участок
       const kx0 = Math.floor(o.ox / cs) - 1, kx1 = Math.floor((o.ox + B.w) / cs) + 1, ky0 = Math.floor(o.oy / cs) - 1, ky1 = Math.floor((o.oy + B.h) / cs) + 1;
-      const bg = Buf.make(B.w, B.h); for (let i = 3; i < bg.d.length; i += 4) bg.d[i] = 255;
-      return draw(bg, o, (x) => {
+      return draw(B, o, (x) => {
+        x.fillStyle = '#000'; x.fillRect(o.ox, o.oy, B.w, B.h);
         x.font = `bold ${cs * 1.15}px Menlo, 'Courier New', monospace`; x.textAlign = 'center'; x.textBaseline = 'middle';
         for (let ky = ky0; ky <= ky1; ky++) for (let kx = kx0; kx <= kx1; kx++) {
           const j = cellAt(C, kx, ky), r = C.c[j], gg = C.c[j + 1], b = C.c[j + 2], l = (0.299 * r + 0.587 * gg + 0.114 * b) / 255, ch = ramp[Math.min(ramp.length - 1, Math.floor(l * ramp.length))]; if (ch === ' ') continue;
@@ -477,9 +485,7 @@
     rowshift: {
       m: (P, o) => [Math.ceil(P.amt * o.fw) + 2, 1], // строки сдвигаются только по горизонтали
       f: (B, P, env) => {
-        const o = env.o, rnd = U.rng(P.seed || 7), bands = [];
-        for (let i = 0; i < Math.round(P.n); i++) bands.push([rnd() * o.fh, (P.thin ? 0.002 + rnd() * 0.012 : 0.01 + rnd() * 0.06) * o.fh, (rnd() - 0.5) * 2 * P.amt * o.fw]);
-        const out = Buf.copy(B), q = [0, 0, 0, 0];
+        const o = env.o, bands = rowBands(P, o), out = Buf.copy(B), q = [0, 0, 0, 0];
         for (let y = 0; y < B.h; y++) {
           const Y = o.oy + y; let dx = 0; for (const [y0, hh, d] of bands) if (Y >= y0 && Y < y0 + hh) dx = d; if (!dx) continue; // полосы не складываются — сдвиг не выходит за запас
           for (let x = 0; x < B.w; x++) { bil(B, x - dx, y, q, 0); const i = (y * B.w + x) * 4; out.d[i] = q[0]; out.d[i + 1] = q[1]; out.d[i + 2] = q[2]; }
@@ -488,8 +494,7 @@
       },
     },
     stripes: { f: (B, P, env) => {
-      const o = env.o, rnd = U.rng(P.seed || 11), bands = [];
-      for (let i = 0; i < Math.round(P.n); i++) bands.push([rnd() * o.fh, (0.004 + rnd() * 0.03) * o.fh, Math.floor(rnd() * 4)]);
+      const o = env.o, bands = stripeBands(P, o);
       return pointwise(B, (p, i) => {
         const Y = o.oy + ((i >> 2) / B.w | 0); let kind = -1; for (const [y0, hh, kk] of bands) if (Y >= y0 && Y < y0 + hh) kind = kk; if (kind < 0) return;
         const r = p[0], g = p[1], b = p[2], k = P.k;
@@ -881,7 +886,7 @@
       if (X < x0) x0 = X; if (Y < y0) y0 = Y; if (X > x1) x1 = X; if (Y > y1) y1 = Y;
     }
     const out = Buf.make(w, h); if (x1 < x0) return out;
-    const pad = 3, rx = Math.max(0, Math.floor(x0) - pad), ry = Math.max(0, Math.floor(y0) - pad);
+    const pad = 3, rx = Math.min(o.fw - 1, Math.max(0, Math.floor(x0) - pad)), ry = Math.min(o.fh - 1, Math.max(0, Math.floor(y0) - pad)); // источник целиком за краем (узкий последний тайл) — крайние пиксели, а не чёрное
     const rect = { x: rx, y: ry, w: Math.max(1, Math.min(o.fw, Math.ceil(x1) + pad + 1) - rx), h: Math.max(1, Math.min(o.fh, Math.ceil(y1) + pad + 1) - ry) };
     const reg = ctx.region(rect), b = reg.buf, f = reg.f, q = [0, 0, 0, 0];
     for (let i = 0, j = 0; i < out.d.length; i += 4, j += 2) {
@@ -922,10 +927,17 @@
   // o — положение участка в кадре; ctx — доступ к конвейеру (см. render.js effectCtx).
   function apply(c, op, o, ctx) {
     const rec = get(op.fx); if (!rec) return c;
-    const wt = weight(rec, op);
-    if (wt <= 0) return c || U.clone(ctx.input()); // сила 0 или непрозрачность 0 — фото без изменений
-    const sc = scope(rec, op), w = c ? c.width : ctx.w, h = c ? c.height : ctx.h, mk = ctx.mask && ctx.mask();
-    const inp = c || wt < 1 || mk ? Buf.of(c || ctx.input()) : null;
+    const wt = weight(rec, op), own = (i) => (ctx.own ? i : U.clone(i));
+    if (wt <= 0) return c || own(ctx.input()); // сила 0 или непрозрачность 0 — фото без изменений
+    // J.c — исходник для смешивания (у эффектов, которые сами берут пиксели, — только если он нужен), J.mk — маска-кисть
+    const mk = ctx.mask && ctx.mask(), J = { rec, op, sc: scope(rec, op), wt, o, ctx, mk, w: c ? c.width : ctx.w, h: c ? c.height : ctx.h, c: c || (wt < 1 || mk ? ctx.input() : null) };
+    const out = (window.PXFxGL && window.PXFxGL.run(J)) || cpu(J);
+    if (J.c && J.c !== c && ctx.own) J.c.width = 0;
+    return out;
+  }
+  // Тот же расчёт на процессоре
+  function cpu({ rec, op, sc, wt, o, ctx, mk, w, h, c }) {
+    const inp = c ? Buf.of(c) : null;
     const env = mkEnv(o, op, sc, ctx, { person: () => ctx.person() });
     if (rec.low && (!rec.lowOn || ev(rec.lowOn, sc))) env.bufs.low = lowLayer(rec, op, sc, o, w, h, ctx);
     let B = null;
@@ -945,10 +957,10 @@
   }
   // Простой запуск на одной картинке (миниатюры, тесты): кадр = вся картинка
   function runSimple(c, op, opts = {}) {
-    const lowC = U.fit(c, LOW), lb = Buf.of(lowC), whole = Buf.of(c), o = { unit: Math.max(c.width, c.height), ox: 0, oy: 0, fw: c.width, fh: c.height };
+    let lb = null, wb = null; const lowC = U.fit(c, LOW), whole = () => wb || (wb = Buf.of(c)), o = { unit: Math.max(c.width, c.height), ox: 0, oy: 0, fw: c.width, fh: c.height };
     const pm = opts.person || null;
-    const ctx = { w: c.width, h: c.height, cache: new Map(), lowKey: () => 'simple:' + (opts.key || ''), lowBuf: () => lb, input: () => c,
-      region: () => ({ buf: whole, x: 0, y: 0, f: 1 }), person: () => (pm ? pm(c.width, c.height) : null), personLow: (w, h) => (pm ? pm(w, h) : null), mask: null };
+    const ctx = { w: c.width, h: c.height, alpha: true, cache: new Map(), lowKey: () => 'simple:' + (opts.key || ''), lowBuf: () => lb || (lb = Buf.of(lowC)), input: () => c,
+      region: () => ({ buf: whole(), x: 0, y: 0, f: 1 }), regionCanvas: () => ({ c, x: 0, y: 0, f: 1 }), lowCanvas: () => lowC, person: () => (pm ? pm(c.width, c.height) : null), personLow: (w, h) => (pm ? pm(w, h) : null), mask: opts.mask || null };
     return apply(c, op, o, ctx);
   }
   const get = (id) => L.find((e) => e.id === id) || (id === FILTER.id ? FILTER : undefined);
@@ -966,5 +978,6 @@
     if (rec === FILTER) { const f = window.PXFilters && PXFilters.get(op.lut); return 'Фильтр «' + (f ? f.name : '?') + '»'; }
     return rec.name;
   }
-  PX.effects = { list: L, CATS, DUO, TRI, LOW, FADE, FILTER, get, needs, fontOf, title, weight, margin, pullsCur, apply, runSimple, BASE, MAPS, onFont: null };
+  PX.effects = { list: L, CATS, DUO, TRI, LOW, FADE, FILTER, get, needs, fontOf, title, weight, margin, pullsCur, apply, runSimple, BASE, MAPS, onFont: null,
+    X: { hex, R, ev, evStep, mkEnv, lowKeyOf, cellGrid, cellColors, dustList, rowBands, stripeBands, POP } }; // X — общее с core/fxgl.js
 })();

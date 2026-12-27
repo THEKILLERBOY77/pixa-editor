@@ -152,7 +152,7 @@ void main(){
   if(uAmb.w>0.){vec2 asp=vec2(uI.z/max(uI.z,uI.w),uI.w/max(uI.z,uI.w));vec2 d=(ip/uI.zw-uAmb.xy)*asp;float k=exp(-dot(d,d)/(2.*uAmb.z*uAmb.z));
     if(uAmbM>.5)c=mix(c,softL(c,uAmbC),min(1.,k*uAmb.w));else c=screen(c,uAmbC*k*uAmb.w*.8);} // «мягкий свет» / «экран»
   if(leaks>0.){vec2 n=ip/uI.zw;vec3 lc1=hsv2rgb(vec3(leakHue,.75,1.)),lc2=hsv2rgb(vec3(fract(leakHue+.08),.65,1.));
-    float a1=exp(-pow(n.x+.05,2.)/.04-pow(n.y-.3,2.)/.2),a2=exp(-pow(n.x-1.02,2.)/.03-pow(n.y-.05,2.)/.08);c=screen(c,(lc1*a1+lc2*a2*.8)*leaks);}
+    vec2 u=n-vec2(-.05,.3),w=n-vec2(1.02,.05);float a1=exp(-u.x*u.x/.04-u.y*u.y/.2),a2=exp(-w.x*w.x/.03-w.y*w.y/.08);c=screen(c,(lc1*a1+lc2*a2*.8)*leaks);}
   if(canvasTex>0.){float sc=max(1.5,uLong/2600.*(1.+canvasScale*3.));vec2 q=fp/sc;
     float wv=(sin(q.x*3.14159)*.5+.5)*(sin(q.y*3.14159)*.5+.5);float tx=wv*.6+vnoise(q*.7)*.4-.5;c+=tx*canvasTex*.16;}
   vec2 nuv=ip/uI.zw-.5;
@@ -285,6 +285,8 @@ void main(){
         gl.uniform2f(this.u(pr, 'uSize'), w, h); gl.uniform2f(this.u(pr, 'uSrc'), p.ray.x, 1 - p.ray.y); gl.uniform1f(this.u(pr, 'uLen'), 0.25 + p.ray.len * 0.7); this.draw();
       } else this.alloc('ray', 1, 1);
     }
+    // Забыть, что уже загружено: пока приложение свёрнуто, iOS молча отбрасывает и загрузку текстур, а ключи остаются прежними
+    forget() { this.gKey = this.lutKey = this.curveKey = null; if (this.T.clahe) this.T.clahe.key = null; }
     // 3D LUT фильтра: Uint8Array атласа (N*N × N × 4) или null
     setLUT(data, key) {
       if (!data) { this.lutOn = 0; return; }

@@ -3,6 +3,7 @@
 (function (root) {
   'use strict';
   const PROXY_MAX = 2560;
+  let loaded = 0;
   let autoOrient = null; // применяет ли браузер EXIF-ориентацию при декодировании
 
   async function decode(blob) {
@@ -47,7 +48,7 @@
   class Source {
     // Загружает файл/Blob. Возвращает готовый исходник с прокси.
     static async load(blob, opts = {}) {
-      const s = new Source();
+      const s = new Source(); s.id = 'src' + ++loaded; // ключ всех кэшей конвейера: у двух фото он не должен совпасть (пакет)
       s.blob = blob; s.type = blob.type || 'image/jpeg';
       const head = await blob.slice(0, 256 * 1024).arrayBuffer();
       const ex = root.PXExif.parse(head);

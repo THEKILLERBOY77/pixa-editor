@@ -41,6 +41,8 @@
       const X = u / w, Y = v / w;
       return [xx, yx, xy, yy, X - xx * x - xy * y, Y - yx * x - yy * y];
     },
+    // Во сколько раз увеличено место у точки (x,y) — вдоль самого растянутого направления
+    stretch: (H, x, y) => { const m = P3.jac(H, x, y), e = m[0] ** 2 + m[1] ** 2 + m[2] ** 2 + m[3] ** 2, d = m[0] * m[3] - m[1] * m[2]; return Math.sqrt((e + Math.sqrt(Math.max(0, e * e - 4 * d * d))) / 2); },
     // Единичный квадрат (0,0),(1,0),(1,1),(0,1) → четырёхугольник q (метод Хекберта)
     sq2quad: (q) => {
       const [x0, y0, x1, y1, x2, y2, x3, y3] = q;

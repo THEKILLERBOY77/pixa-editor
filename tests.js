@@ -227,6 +227,33 @@
       const b = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob); ok(diff(b, ref, 2).over === 0, 'следующее сохранение — как было');
     } finally { proto.render = r0; P.glWait = 5000; }
   });
+  await test('Приложение свернули во время сохранения: файл тот же, пустых кусков нет', async () => {
+    withDoc((n) => { n.geo = G.defGeo(); n.frame = { type: 'none' }; n.layers = []; n.ops = [{ id: 'b', type: 'effect', fx: 'blur', s: 0.3 }]; n.color = { adj: { exposure: 0.2 }, filter: { id: 'none', k: 1 } }; });
+    const ref = await decode((await A.exportNow({ format: 'png', tile: 512 })).blob), P = A.pipe, proto = PX.GL.Engine.prototype, r0 = proto.render; let H = false, i = 0;
+    const set = (h) => { H = h; document.dispatchEvent(new Event('visibilitychange')); }, st0 = P.stage, u0 = proto.upload; Object.defineProperty(document, 'hidden', { configurable: true, get: () => H });
+    // пока приложение свёрнуто, iOS молча отбрасывает работу видеочипа: холст пустой, ошибок нет
+    proto.render = function (p, v) { r0.call(this, p, v); if (this === P.gl) return; if (++i === 3) { set(true); setTimeout(() => set(false), 200); } if (H) { const g = this.gl; g.bindFramebuffer(g.FRAMEBUFFER, null); g.clearColor(0, 0, 0, 0); g.clear(g.COLOR_BUFFER_BIT); } };
+    try { const a = await decode((await A.exportNow({ format: 'png', tile: 512 })).blob), r = diff(a, ref, 2); ok(i > 3 && !H, 'свернули и вернулись'); ok(r.over === 0, `расхождений ${r.over}, макс ${r.mx}`);
+      // то же в самом начале, пока считается общая копия кадра (по ней — «Дымка») и загружаются таблица фильтра и кривая: в фоне пропадает и загрузка
+      withDoc((n) => { n.color = { adj: { dehaze: 0.6, structure: 0.4 }, filter: { id: 'noir', k: 0.6 }, smart: { mode: 'local', k: 1 }, curves: { rgb: [[0, 0], [0.4, 0.6], [1, 1]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [1, 1]] } }; }); proto.render = r0;
+      proto.upload = function (name, img, w, h, data) { if (!H || this === P.gl) return u0.call(this, name, img, w, h, data); const W = img ? img.width : w, Q = img ? img.height : h; u0.call(this, name, null, W, Q, new Uint8Array(W * Q * 4)); }; P.dropCaches(); const ref2 = await decode((await A.exportNow({ format: 'png', tile: 512 })).blob), ge = P.glExport; P.dropCaches(); ge.gKey = ge.lutKey = ge.curveKey = ge.T.clahe.key = null; let k = 0;
+      P.stage = function (r, n, S) { const c = st0.call(this, r, n, S); if (!S.cache && S.sx < 1 && !S.full && n === S.ops.length && !k++) { c.getContext('2d').clearRect(0, 0, c.width, c.height); set(true); setTimeout(() => set(false), 100); } return c; };
+      const b = await decode((await A.exportNow({ format: 'png', tile: 512 })).blob), q = diff(b, ref2, 2); ok(k > 0, 'копия кадра считалась в свёрнутом приложении'); ok(q.over === 0, `общая копия: расхождений ${q.over}, макс ${q.mx}`);
+      // сохранение (следующее фото пакета), ячейка коллажа и удаление начинаются уже в свёрнутом приложении — ждут возвращения
+      const away = () => { set(true); setTimeout(() => set(false), 120); }; P.dropCaches(); ge.gKey = ge.lutKey = ge.curveKey = ge.T.clahe.key = null; away();
+      const c2 = await decode((await A.exportNow({ format: 'png', tile: 512 })).blob), q2 = diff(c2, ref2, 2); ok(q2.over === 0, `начали в фоне: расхождений ${q2.over}, макс ${q2.mx}`);
+      let bg = 0; away(); await P.onGL(() => { bg += H ? 1 : 0; return U.canvas(1, 1); }); ok(!bg, 'ячейка коллажа посчитана в фоне');
+      const rm = (id) => { const d = D.clone(E.doc); d.ops = [{ id, type: 'erase', strokes: [{ pts: [[0.3, 0.3], [0.34, 0.32]], w: 0.03 }] }]; return P.prepare(P.makeS(d, E.src, E.an, 1)); };
+      P.stage = function (...z) { bg += H ? 1 : 0; return st0.apply(this, z); }; away(); await rm('bg1'); ok(!bg, 'удаление посчитано в фоне'); delete P.stage;
+      // свернули посреди расчёта удаления: картинка под ним могла быть пустой, а решение живёт до конца работы — считается заново
+      const cr = P.computeRemoval; let k3 = 0; P.computeRemoval = function (...z) { if (!k3++) away(); return cr.apply(this, z); }; await rm('bg2'); ok(k3 === 2, 'удаление, посчитанное у самого сворачивания, пересчитано: ' + k3);
+    } finally { proto.render = r0; proto.upload = u0; delete P.stage; delete P.computeRemoval; delete document.hidden; }
+  });
+  await test('Несколько фото одного размера подряд (пакет): «Дымка» и «Структура» — по своему фото, а не по предыдущему', async () => {
+    const P = A.pipe, mk = async (bg) => { const c = U.canvas(640, 480), x = c.getContext('2d'); x.fillStyle = bg; x.fillRect(0, 0, 640, 480); for (let i = 0; i < 12; i++) { x.fillStyle = `hsl(${i * 40},60%,50%)`; x.fillRect((i * 97) % 600, (i * 53) % 440, 60, 40); } return PXSource.load(await new Promise((r) => c.toBlob(r, 'image/png'))); };
+    const d = D.newDoc(), dark = await mk('#101820'), light = await mk('#e8e0d0'), out = async (s) => decode((await P.export(d, s, { faces: [] }, { format: 'png' })).blob); d.color.adj = { dehaze: 0.6, structure: 0.5 };
+    P.dropCaches(); const ref = await out(light); P.dropCaches(); await out(dark); const r = diff(await out(light), ref, 2); ok(r.over === 0, `расхождений ${r.over}, макс ${r.mx}`); ok(dark.id && dark.id !== light.id, 'у каждого фото свой номер');
+  });
   // Объединённые слои — группа «Обычный» 100 %: слои внутри смешиваются с фото, как до объединения
   await test('Объединить вниз и все: картинка не меняется (умножение, разница, яркий свет, непрозрачность)', async () => {
     const sh = (shape, x, color, blend, opacity) => D.newLayer('shape', { shape, x, y: 0.5, w: 0.3, h: 0.3, scale: 1, rot: 0.2, fill: { type: 'color', color }, stroke: null, shadow: false, blend, opacity });
@@ -488,6 +515,137 @@
     }
   });
 
+
+  /* ===== эффекты на видеочипе (core/fxgl.js): та же картинка, что на процессоре; сбои не мешают ===== */
+  const fxMode = (mode, fn) => { const F = PXFxGL, m = F.mode; F.mode = mode; try { return fn(); } finally { F.mode = m; } };
+  section('эффекты на видеочипе');
+  {
+    const F = PXFxGL, X = PX.effects, FX = X.list.concat([X.FILTER]), gl2 = !!window.WebGL2RenderingContext; // нет WebGL 2 (старый iPhone) — считает процессор, проверять нечего
+    const opOf = (e, x) => Object.assign({ fx: e.id, s: 0.7 }, e === X.FILTER ? { lut: 'vivid' } : null, x), one = (id, x) => opOf(X.get(id), x);
+    const man = (w, h) => { const m = new Uint8ClampedArray(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) m[y * w + x] = 128 + (0.32 - Math.hypot((x / w - 0.5) * 1.2, y / h - 0.6)) * 2000; return m; };
+    const run = (c, op, mode = 'force', x) => fxMode(mode, () => X.runSimple(c, op, Object.assign({ person: man }, x)));
+    const pic = (alpha) => {
+      const c = U.canvas(480, 360), x = c.getContext('2d'), g = x.createLinearGradient(0, 0, 480, 360); g.addColorStop(0, '#203a80'); g.addColorStop(1, '#f0b040'); x.fillStyle = g; x.fillRect(0, 0, 480, 360);
+      for (let i = 0; i < 40; i++) { x.fillStyle = `hsl(${i * 37},70%,${20 + (i % 7) * 11}%)`; x.beginPath(); x.ellipse((i * 97) % 480, (i * 61) % 360, 9 + (i % 5) * 6, 14, i, 0, 7); x.fill(); }
+      x.fillStyle = '#fff'; x.font = 'bold 60px serif'; x.fillText('Pixa', 170, 190); x.fillStyle = '#000'; x.fillRect(20, 300, 440, 3);
+      if (alpha) { const r = x.createRadialGradient(330, 130, 30, 330, 130, 110); r.addColorStop(0, '#000'); r.addColorStop(1, 'rgba(0,0,0,0)'); x.globalCompositeOperation = 'destination-out'; x.fillStyle = r; x.fillRect(0, 0, 480, 360); }
+      return c;
+    };
+    // тот же эффект на процессоре и на видеочипе; что не совпало — в список
+    const same = (list, c, xs, bad) => { for (const e of list) for (const x of xs) {
+      const op = opOf(e, x), n0 = F.n, g = run(c, op); if (F.n !== n0 + 1) { bad.push(`${e.id}: считал не видеочип (${F.last})`); continue; }
+      const r = diff(run(c, op, 'off'), g, 8); if (r.mean > 0.6 || r.over / r.n > 0.005) bad.push(`${e.id} ${JSON.stringify(x)}: среднее ${r.mean.toFixed(2)}, заметных ${(100 * r.over / r.n).toFixed(2)} %`);
+    } };
+    for (let part = 0; part < 2; part++) await test(`Видеочип: каждый эффект — та же картинка, что на процессоре (${part + 1}/2)`, () => {
+      const bad = []; if (gl2) same(FX.filter((_, i) => i % 2 === part), pic(), [{}, { s: 0.12, opacity: 0.8 }], bad); ok(!bad.length, bad.join('; '));
+    });
+    await test('Видеочип: прозрачность исходника сохраняется в точности, цвет полупрозрачного края — как на процессоре', () => {
+      if (!gl2) return; const c = pic(true), al = (q) => { const d = U.ctx(q).getImageData(0, 0, 480, 360).data, a = new Uint8Array(480 * 360); for (let i = 0; i < a.length; i++) a[i] = d[i * 4 + 3]; return a; }, a0 = al(c), flat = (q) => { const b = U.canvas(480, 360), x = b.getContext('2d'); x.fillStyle = '#777'; x.fillRect(0, 0, 480, 360); x.drawImage(q, 0, 0); return b; };
+      for (const id of ['leak1', 'snow', 'rain', 'confetti', 'rays', 'flare', 'datestamp', 'burnt', 'ascii', 'blur', 'oil', 'glow', 'dust', 'duo', 'portrait', 'cartoon']) {
+        const g = run(c, one(id)), p = run(c, one(id), 'off'), a = al(g); let n = 0; for (let i = 0; i < a.length; i++) if (a[i] !== a0[i]) n++; ok(!n, `${id}: прозрачность изменилась у ${n} точек`);
+        const r = diff(flat(g), flat(p), 8); ok(r.mean < 1 && r.over / r.n < 0.02, `${id}: цвет на подложке — среднее ${r.mean.toFixed(2)}, заметных ${r.over}`);
+      }
+    });
+    await test('Видеочип: большой участок, посчитанный частями, — как целиком', () => {
+      if (!gl2) return; const c = pic(), bad = [];
+      try { for (const e of FX) { F.area = 1e9; const a = run(c, opOf(e)); F.area = 9e4; const b = run(c, opOf(e)), r = diff(a, b, 3); if (r.mean > 0.4 || r.over / r.n > 0.004) bad.push(`${e.id}: среднее ${r.mean.toFixed(2)}, заметных ${r.over}, макс ${r.mx}`); } } finally { F.reset(); }
+      ok(!bad.length, bad.join('; '));
+    });
+    await test('Видеочип: контекст потерян — считает процессор, вернулся — снова видеочип, холст редактора не задет', async () => {
+      if (!gl2) return; const c = pic(), op = one('blur'), a = run(c, op), x = F.fx.gl.getExtension('WEBGL_lose_context'); if (!x) return;
+      let n0 = F.n; x.loseContext(); const b = run(c, op); ok(F.n === n0 && F.fx.isLost(), 'посчитал процессор'); ok(diff(a, b).mean < 1, 'картинка та же'); await sleep(50);
+      x.restoreContext(); await waitFor(() => !F.fx.isLost(), 5000, 'контекст вернулся'); n0 = F.n; ok(diff(a, run(c, op)).mx === 0 && F.n === n0 + 1, 'снова видеочип, картинка та же');
+      // не вернулся сам — через 5 с новый контекст
+      const old = F.fx; x.loseContext(); run(c, op); F.fx.lostAt -= 6000; n0 = F.n; ok(diff(a, run(c, op)).mx === 0 && F.n === n0 + 1 && F.fx !== old, 'новый контекст вместо потерянного');
+      ok(!A.pipe.gl.isLost(), 'контекст редактора на месте'); F.reset();
+    });
+    await test('Видеочип: не хватило памяти — меньшими частями; ошибка — считает процессор; WebGL 2 нет — тоже', () => {
+      const c = pic(), op = one('comic'), p = run(c, op, 'off'), warn = console.warn, said = []; console.warn = (...a) => said.push(a.join(' ')); const gc = HTMLCanvasElement.prototype.getContext;
+      try {
+        if (gl2) {
+          F.reset(); run(c, op); const gl = F.fx.gl, ge = gl.getError; let k = 0; gl.getError = () => (k++ ? 0 : 1285); let n0 = F.n; const a0 = F.area, a = run(c, op); gl.getError = ge;
+          ok(F.n === n0 + 1 && F.area < a0 && said.length === 1, `второй раз частями: ${F.area} из ${a0}`); ok(diff(p, a).mean < 1, 'картинка та же');
+          F.reset(); run(c, op); const fx = F.fx, pr = fx.prog; fx.prog = function (n) { if (n === 'halftone') throw new Error('проверка: шейдер не собрался'); return pr.call(this, n); }; n0 = F.n;
+          for (let i = 0; i < 3; i++) ok(diff(p, run(c, op)).mx === 0 && F.n === n0, 'считает процессор'); ok(said.length === 3, 'после двух ошибок этот эффект к видеочипу не обращается: ' + (said.length - 1)); ok(fx.all.size === 0, 'видеопамять отдана');
+          run(c, one('glow')); ok(F.n === n0 + 1, 'остальные эффекты — на видеочипе');
+          fx.prog = pr; const now = performance.now; performance.now = () => now.call(performance) + 61000; try { ok(diff(p, run(c, op)).mean < 1 && F.n === n0 + 2, 'через минуту — снова видеочип'); } finally { delete performance.now; }
+        }
+        F.reset(); HTMLCanvasElement.prototype.getContext = function (t, ...r) { return t === 'webgl2' ? null : gc.call(this, t, ...r); }; const n1 = F.n; ok(diff(p, run(c, op)).mx === 0 && F.n === n1 && !F.fx, 'без WebGL 2 считает процессор');
+      } finally { console.warn = warn; HTMLCanvasElement.prototype.getContext = gc; F.reset(); }
+    });
+    await test('Видеочип: после шага с маской «Масло» и «Акварель» без маски тоже считает видеочип', () => {
+      if (!gl2) return; const c = pic(), m = new Uint8ClampedArray(480 * 360).fill(180); F.reset(); F.last = '';
+      for (const id of ['oil', 'watercolor']) { let n0 = F.n; run(c, one('glow'), 'force', { mask: () => m }); run(c, one(id)); ok(F.n === n0 + 2 && !F.last, `${id}: ${F.last || 'считал процессор'}`); }
+    });
+    await test('Видеочип: размытие у самого края кадра и пороги уровней — точь-в-точь как на процессоре', () => {
+      if (!gl2) return; const c = pic(), x = c.getContext('2d'); x.lineWidth = 6; x.strokeStyle = '#fff'; x.strokeRect(0, 0, 480, 360); const both = (f) => diff(f('off'), f('force'), 4);
+      for (const s of [0.1, 0.4, 1]) { const r = both((m) => run(c, one('blur', { s }), m)); ok(r.mx <= 4, `фото с тонкой рамкой, размытие ${s}: макс ${r.mx}`); }
+      const r = both((m) => run(run(c, one('cartoon', { s: 0.4 }), m), one('posterize', { s: 0.6 }), m)); ok(r.over / r.n < 0.001, `«Мультик» и «Постеризация» друг на друге: заметных ${r.over} из ${r.n}`);
+      const w = U.canvas(1500, 300); w.getContext('2d').drawImage(pic(), 0, 0, 1500, 300); const k = both((m) => run(w, one('kaleido', { p: { a: 6, b: 0.125 } }), m)); ok(k.mean < 0.6 && k.over / k.n < 0.01, `«Калейдоскоп» с поворотом на панораме: среднее ${k.mean.toFixed(2)}, заметных ${k.over}`);
+    });
+    await test('Видеочип: слишком много лишней работы — считает процессор', () => {
+      if (!gl2) return; const c = pic(), n0 = F.n; try { F.area = 1e4; ok(diff(run(c, one('motion', { s: 1 })), run(c, one('motion', { s: 1 }), 'off')).mx === 0 && F.n === n0, 'считал процессор'); } finally { F.reset(); }
+    });
+    await test('Видеочип: сбой посреди стопки эффектов — картинка всё равно верная, а не пустая', async () => {
+      if (!gl2) return; await A.openBlob(await jpeg(400, 300), 'effects', 'стопка'); await settle();
+      const P = A.pipe, d = D.clone(E.doc), bad = [], proto = WebGL2RenderingContext.prototype, t0 = proto.texImage2D, w0 = console.warn; d.color.adj = { dehaze: 0.6, structure: 0.4 };
+      d.ops = ['glow', 'oil', 'snow', 'rain'].map((fx, i) => Object.assign({ id: 'z' + i, type: 'effect', fx, s: 0.7 }, i ? null : { mask: { mode: 'only', strokes: [{ pts: [[0.2, 0.3], [0.8, 0.7]], w: 0.4 }] } }));
+      const shot = (mode) => fxMode(mode, () => { P.dropCaches(); P.gl.gKey = null; P.preview(d, E.src, E.an, {}); return U.clone(P.gl.c); }), ref = shot('off');
+      F.reset(); F.last = ''; const n0 = F.n, r = diff(shot('force'), ref, 8); ok(!F.last && F.n - n0 >= 4, 'без сбоев считает видеочип: ' + (F.last || F.n - n0)); ok(r.mean < 1, 'как на процессоре: среднее ' + r.mean.toFixed(2));
+      console.warn = () => {}; let k = 0;
+      try { // k-я текстура не создалась — настоящая ошибка WebGL, картинка в ней пустая
+        for (let hit = true; hit && k < 40; ) { k++; hit = false; F.free(); F.fresh(); let i = 0; proto.texImage2D = function (...a) { if (F.fx && this === F.fx.gl && ++i === k) { hit = true; this.enable(1); return undefined; } return t0.apply(this, a); }; const q = diff(shot('force'), ref, 8); if (q.mean > 1) bad.push(`текстура ${k}: среднее ${q.mean.toFixed(1)}`); }
+      } finally { proto.texImage2D = t0; console.warn = w0; F.reset(); A.renderNow(false); }
+      ok(k > 10, 'проверено сбоев: ' + k); ok(!bad.length, bad.join('; '));
+    });
+    await test('Видеочип: сбой во вложенном эффекте — видеопамять не теряется, потеря контекста уменьшает участок один раз', async () => {
+      if (!gl2) return; await A.openBlob(await jpeg(800, 600), 'effects', 'вложенный'); await settle();
+      const P = A.pipe, d = D.clone(E.doc), proto = WebGL2RenderingContext.prototype, da = proto.drawArrays, w0 = console.warn, bad = []; d.ops = ['glow', 'kaleido', 'fisheye'].map((fx, i) => ({ id: 'y' + i, type: 'effect', fx, s: 0.7 }));
+      const shot = () => fxMode('force', () => { P.dropCaches(); F.fresh(); const S = P.makeS(d, E.src, E.an, 0.5); return P.stage({ x: 0, y: 0, w: S.GW, h: S.GH }, 3, S); }), own = () => { const f = F.fx; return f.all.size - f.pool.length - f.held.length - f.lows.size; };
+      F.reset(); const ref = shot(); ok(!own(), 'без сбоев все текстуры на учёте'); let at = 0, i = 0, n = 0; console.warn = () => {};
+      try {
+        proto.drawArrays = function (...a) { if (F.fx && this === F.fx.gl && F.fx.depth > 1 && ++i === at) throw new Error('проверка: сбой'); return da.apply(this, a); };
+        shot(); n = i; for (at = 1; at <= n; at += 2) { i = 0; const r = diff(shot(), ref, 8); if (r.mean > 1 || own()) bad.push(`проход ${at}: среднее ${r.mean.toFixed(1)}, ничьих текстур ${own()}`); }
+        let hit = 0; proto.drawArrays = function (...a) { if (!hit && F.fx && this === F.fx.gl && F.fx.depth > 1) { hit = 1; this.getExtension('WEBGL_lose_context').loseContext(); } return da.apply(this, a); };
+        F.fresh(); const a0 = F.area, r = diff(shot(), ref, 8); ok(hit && r.mean < 1, 'контекст потерян внутри, картинка та же: среднее ' + r.mean.toFixed(1)); ok(F.area === a0 / 2, `участок уменьшен один раз: ${F.area} из ${a0}`);
+      } finally { proto.drawArrays = da; console.warn = w0; F.reset(); A.renderNow(false); }
+      ok(n > 4, 'вложенных проходов: ' + n); ok(!bad.length, bad.join('; '));
+    });
+    await test('Видеочип и процессор: на узком последнем тайле нет чёрной полосы («Рыбий глаз» со сдвинутым центром)', async () => {
+      await A.openBlob(await jpeg(2100, 1400), 'effects', 'узкий тайл'); await settle(); const m = F.mode;
+      try { for (const mode of ['auto', 'off']) {
+        F.mode = mode; withDoc((n) => { n.ops = [{ id: 'f' + mode, type: 'effect', fx: 'fisheye', s: 1, p: { a: 0.2, b: 0.5 } }]; });
+        const a = await decode((await A.exportNow({ format: 'png' })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob), r = diff(a, b, 8); ok(r.over / r.n < 0.0005, `${mode === 'off' ? 'процессор' : 'видеочип'}: заметных расхождений ${r.over}, макс ${r.mx}`);
+      } } finally { F.mode = m; }
+    });
+    await test('Ползунок эффекта: холсты прежних кадров освобождены; половинка «до» не портит «Дымку» в половинке «после»', async () => {
+      await A.openBlob(await jpeg(1200, 900), 'effects', 'ползунок'); await settle(); const P = A.pipe, made = [], uc = U.canvas, ul = U.clone, keep = (f) => (...a) => { const c = f(...a); made.push(c); return c; };
+      const doc = (s) => { const d = D.clone(E.doc); d.color.adj = { dehaze: 0.7 }; d.ops = [{ id: 'g1', type: 'effect', fx: 'duo', s }, { id: 'g2', type: 'effect', fx: 'motion', s: 0.4 }]; return d; }, show = (s, o) => { P.preview(doc(s), E.src, E.an, Object.assign({ fast: 0.5 }, o)); return P.gl.c; };
+      try { U.canvas = keep(uc); U.clone = keep(ul); for (let i = 0; i < 12; i++) show(0.4 + i * 0.03, { stale: true }); } finally { U.canvas = uc; U.clone = ul; }
+      const live = [...new Set(made)].reduce((s, c) => s + c.width * c.height, 0) / (P.gl.c.width * P.gl.c.height); ok(live < 12, 'в памяти холстов на ' + live.toFixed(1) + ' кадра');
+      P.dropCaches(); show(0.5); const a = U.clone(show(0.52, { stale: true })); P.dropCaches(); show(0.5); show(0.5, { original: true }); const r = diff(U.clone(show(0.52, { stale: true })), a, 1); ok(r.mx === 0, `после «до»: расхождений ${r.over}, макс ${r.mx}`); A.renderNow(false);
+    });
+    await test('Видеочип: текстуры не теряются, после простоя видеопамять свободна; ползунок не загружает фото заново', async () => {
+      if (!gl2) return; const c = pic(); F.reset(); for (const e of FX) for (const x of [{}, { s: 0.1 }]) run(c, opOf(e, x));
+      const f = F.fx, idle = f.pool.length + f.lows.size + f.held.length; ok(f.all.size === idle && f.pool.every((t) => t.n === 0), `создано ${f.all.size}, на учёте ${idle}`);
+      ok(f.pool.reduce((s, t) => s + t.b, 0) <= 64 * 1024 * 1024, 'запас не больше 64 МБ'); F.free(); ok(f.all.size === 0 && f.c.width === 1, 'всё отдано'); run(c, one('oil')); ok(f.all.size > 0, 'и снова в работе');
+      await A.openBlob(await jpeg(1600, 1200), 'effects', 'видеочип'); await settle(); let up = 0; const u = f.upload; f.upload = function (q) { up++; return u.call(this, q); };
+      const step = (s) => { up = 0; const d = D.clone(E.doc); d.ops = [{ id: 'g1', type: 'effect', fx: 'motion', s }]; const n0 = F.n; A.pipe.preview(d, E.src, E.an, { fast: 0.35 }); ok(F.n > n0, 'считает видеочип'); return up; };
+      try { step(0.5); const again = step(0.6); ok(again === 0, 'загрузок фото при следующем движении ползунка: ' + again); } finally { delete f.upload; A.renderNow(false); }
+    });
+  }
+
+  /* ===== запасной путь: те же эффекты на процессоре тоже без швов (каждая операция с запасом по краю) ===== */
+  section('эффекты на процессоре без швов');
+  for (const fx of ['blur', 'motion', 'smudge', 'fuzzy', 'oil', 'sketch', 'cartoon', 'halftone', 'prism', 'glitch', 'datamosh', 'kaleido']) await test(`Эффект «${PX.effects.get(fx).name}» на процессоре: без швов на тайлах`, async () => {
+    if (!E.src || E.proj.name !== 'швы ЦП') { await A.openBlob(await jpeg(1200, 900), 'filters', 'швы ЦП'); await settle(); }
+    const m = PXFxGL.mode, n0 = PXFxGL.n; PXFxGL.mode = 'off';
+    try {
+      withDoc((n) => { n.geo = G.defGeo(); n.frame = { type: 'none' }; n.layers = []; n.color = { adj: {}, filter: { id: 'none', k: 1 } }; n.ops = [{ id: 'c' + fx, type: 'effect', fx, s: 0.7 }]; });
+      const a = await decode((await A.exportNow({ format: 'png', tile: 200 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob);
+      const r = diff(a, b, 8); ok(r.over / r.n < 0.0002, `${fx}: заметных расхождений ${r.over}, макс ${r.mx}`); ok(PXFxGL.n === n0, 'считал процессор');
+    } finally { PXFxGL.mode = m; }
+  });
 
   /* ===== этап 2: настройка, обрезка, холст, быстрая правка ===== */
   section('этап 2: настройка, обрезка, холст, быстрая правка');
@@ -1134,6 +1292,11 @@
     const v = $('#view'), sm = U.canvas(v.width, v.height); sm.getContext('2d').drawImage(b, 0, 0, v.width, v.height);
     const q = px(v, v.width / 2, v.height / 2); ok(!isRed(q), 'превью тоже без красного: ' + q); ok(diff(sm, v, 60).over / (v.width * v.height * 3) < 0.02, 'превью ≈ экспорт');
   });
+  await test('Удаление: решение пропало посреди сохранения — считается снова, предмет в файл не возвращается', async () => {
+    const a = await decode((await A.exportNow({ format: 'png', tile: 256 })).blob); let n = 0;
+    const b = await decode((await A.exportNow({ format: 'png', tile: 256, onProgress: () => { n++; for (const [key, j] of [...A.pipe.solves]) if (j.done) A.pipe.solves.delete(key); } })).blob), r = diff(a, b, 0); await A.pipe.idle();
+    ok(n > 1 && r.over === 0, `полос ${n}, расхождений ${r.over}, макс ${r.mx}`);
+  });
   await test('Удаление: волшебная палочка выделяет объект по цвету и удаляет его', async () => {
     withDoc((n) => { n.ops = []; });
     const op = { id: 'w1', type: 'erase', strokes: [], wand: [{ u: 0.5, v: 0.5, tol: 0.25 }] };
@@ -1153,6 +1316,16 @@
     click('[data-act="rmperson"]'); await waitFor(() => !E.rmPerson, 5000, 'второе касание снимает выделение'); ok(!(E.rmSel && E.rmSel.area > 0.0005), 'выделение снято'); click('[data-act="rmperson"]'); await waitFor(() => E.rmPerson, 5000, 'снова выделен');
     click('[data-act="rmwand-do"]'); await waitFor(() => E.doc.ops.some((o) => o.type === 'erase') && $('#busy').hidden, 15000, 'удаление');
     ok(!isRed(px($('#view'), $('#view').width / 2, $('#view').height / 2)), 'на превью убрано'); const ex = await decode((await A.exportNow({ format: 'png' })).blob); ok(!isRed(px(ex, 400, 300)), 'в файле убрано'); E.an.personMask = null; withDoc((n) => { n.ops = []; });
+  });
+  await test('Удаление при «Структуре» и «Дымке»: следа от убранного предмета не остаётся', async () => {
+    await A.openBlob(await pngOf(stripesPic(800, 600)), 'erase', 'след'); await settle(); const P = A.pipe;
+    withDoc((n) => { n.color.adj = { structure: 0.8, dehaze: 0.6 }; }); withDoc((n) => { n.ops = [{ id: 'gh', type: 'erase', strokes: [{ pts: [[0.5, 0.42], [0.5, 0.58]], w: 0.2 }] }]; }); await P.idle(); A.renderNow(false);
+    const a = U.clone($('#view')); P.dropCaches(); P.gl.forget(); A.renderNow(false); const r = diff(a, $('#view'), 1); ok(r.over === 0, `не так, как при расчёте с нуля: расхождений ${r.over}, макс ${r.mx}`);
+  });
+  await test('Два удаления рядом: после повторного открытия проекта картинка та же', async () => {
+    await A.openBlob(await pngOf(stripesPic(800, 600)), 'erase', 'рядом'); await settle(); const P = A.pipe, two = [{ id: 'n1', type: 'erase', strokes: [{ pts: [[0.5, 0.42], [0.5, 0.58]], w: 0.2 }] }, { id: 'n2', type: 'erase', strokes: [{ pts: [[0.6, 0.42], [0.6, 0.5]], w: 0.1 }] }];
+    for (const n of [1, 2]) { withDoc((d) => { d.ops = two.slice(0, n); }); await P.idle(); } A.renderNow(false); const a = U.clone($('#view'));
+    P.solves.clear(); P.dropCaches(); P.gl.forget(); A.renderNow(false); await P.idle(); A.renderNow(false); const r = diff(a, $('#view'), 1); ok(r.over === 0, `расхождений ${r.over}, макс ${r.mx}`);
   });
   await test('Точечное восстановление тапом', async () => {
     withDoc((n) => { n.ops = []; }); click('[data-act="rmmode"][data-v="spot"]'); input('[data-in="esize"]', 15);
@@ -1205,6 +1378,16 @@
     ptr('pointerdown', 0.5, 0.5, 6); ptr('pointermove', 0.52, 0.5, 6); ptr('pointerup', 0.52, 0.5, 6);
     ok(E.draft && E.draft.ops.some((o) => o.type === 'liquify' && o.strokes[0].tool === 'bloat'), 'черновик пластики'); await A.toolOk();
     ok(E.doc.ops.some((o) => o.type === 'liquify'), 'пластика применена');
+  });
+  await test('Пластика на фото с убранным фоном: край фигуры едет целиком, без черноты', async () => {
+    const c = U.canvas(800, 600), x = c.getContext('2d'); x.fillStyle = '#e09040'; x.beginPath(); x.arc(400, 300, 160, 0, 7); x.fill();
+    await A.openBlob(await pngOf(c), 'reshape', 'пластика прозрачная'); await settle(); const edge = (k) => { let e = 0; for (let X = 400; X < 780; X++) if (px(k, X, 300)[3] > 128) e = X; return e; };
+    for (const [to, sign] of [[0.62, -1], [0.78, 1]]) { // край внутрь фигуры и наружу
+      const pts = []; for (let i = 0; i <= 6; i++) pts.push([0.7 + ((to - 0.7) * i) / 6, 0.5]); withDoc((n) => { n.ops = [{ id: 'la' + sign, type: 'liquify', strokes: [{ tool: 'warp', pts, r: 0.1, k: 1 }] }]; });
+      const a = await decode((await A.exportNow({ format: 'png', tile: 200 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob); ok(diff(a, b, 3).over === 0, 'без швов');
+      const d = b.getContext('2d').getImageData(0, 0, 800, 600).data; let dark = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 60 && d[i] < 150) dark++; ok(dark === 0, 'чёрных точек ' + dark);
+      ok((edge(b) - 560) * sign > 15, 'край сдвинулся: ' + edge(b));
+    }
   });
   /* ===== Этап 6: вырезка, фон, наложение, фигуры ===== */
   section('Этап 6: вырезка, фон, наложение, фигуры');
@@ -1387,6 +1570,187 @@
     // нарезка на тайлы не влияет: блоки источника — в координатах кадра
     const t = await decode((await A.exportNow({ format: 'jpeg', quality: 100, tile: 512 })).blob), a = U.crop(t, W / 2 - 600, H / 2 - 600, 1200, 1200), b = U.crop(ex, W / 2 - 600, H / 2 - 600, 1200, 1200);
     ok(diff(a, b, 3).over / (1200 * 1200 * 3) < 0.001, 'тайлы 512 = тайлы по умолчанию');
+  });
+  await test('Удаления, штампы и заплатки друг на друге: превью, сохранение целиком и тайлами — одна картинка', async () => {
+    await A.openBlob(await pngOf(noisePic(800, 600, 40)), 'erase', 'стопка'); await settle();
+    withDoc((n) => { n.ops = [{ id: 'm1', type: 'erase', strokes: [{ pts: [[0.5, 0.5]], w: 0.13 }] },
+      { id: 'm2', type: 'clone', mode: 'patch', poly: [[0.2, 0.3], [0.35, 0.3], [0.35, 0.5], [0.2, 0.5]], d: [0.24, 0.1] }, // источник — на месте удалённого круга
+      { id: 'm3', type: 'clone', mode: 'stamp', soft: 0.5, strokes: [{ pts: [[0.7, 0.3], [0.78, 0.4]], w: 0.06, d: [-0.45, 0.05] }] }, // источник — заплатка
+      { id: 'm4', type: 'erase', strokes: [{ pts: [[0.3, 0.42]], w: 0.05 }] }, { id: 'm5', type: 'erase', strokes: [{ pts: [[0.74, 0.36]], w: 0.04 }] }]; });
+    await A.pipe.idle(); A.renderNow(false); const v = U.clone($('#view')), a = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 128 })).blob);
+    let r = diff(a, b, 4); ok(r.over === 0, `тайлы: расхождений ${r.over}, макс ${r.mx}`); ok(v.width === a.width, 'превью в размере фото'); r = diff(a, v, 4); ok(r.over === 0, `превью: расхождений ${r.over}, макс ${r.mx}`);
+    const p = px(a, 576, 195), q = px(a, 216, 225); ok(p.every((c, i) => Math.abs(c - q[i]) <= 3), `штамп повторяет заплатку под ним, а не то, что было до неё: ${p} и ${q}`);
+    let red = 0; const d = U.ctx(a).getImageData(0, 0, 800, 600).data; for (let i = 0; i < d.length; i += 4) if (isRed([d[i], d[i + 1], d[i + 2]])) red++; ok(!red, 'красного осталось ' + red);
+  });
+  await test('Файл сразу после двух «Точек» рядом — как после очистки кэша: резкие пиксели, а не копия для экрана', async () => {
+    await A.openBlob(await jpegOf(noisePic(4032, 3024, 0)), 'erase', 'точки рядом'); await settle(); const P = A.pipe, two = [0.503, 0.533].map((u, i) => ({ id: 'r' + i, type: 'erase', strokes: [{ pts: [[u, 0.5]], w: 0.02 }] }));
+    for (const n of [1, 2]) { withDoc((d) => { d.ops = two.slice(0, n); }); await P.idle(); } A.renderNow(false);
+    const out = async () => U.crop(await decode((await A.exportNow({ format: 'png' })).blob), 1700, 1200, 800, 600), a = await out(); P.dropCaches(); const r = diff(a, await out(), 2); ok(r.over === 0, `расхождений ${r.over}, макс ${r.mx}`);
+  });
+  await test('Много точечных удалений подряд: каждое считается один раз, и сорок пятое — не дольше четвёртого', async () => {
+    await A.openBlob(await jpegOf(noisePic(1200, 900, 0)), 'erase', 'много точек'); await settle(); const P = A.pipe, st0 = P.stage, cr0 = P.computeRemoval; let px = 0, calc = 0;
+    const spot = (i) => ({ id: 'sp' + i, type: 'erase', strokes: [{ pts: [[0.1 + (i % 9) * 0.1, 0.15 + Math.floor(i / 9) * 0.14]], w: 0.015 }] });
+    P.stage = function (r, k, S) { px += r.w * r.h; return st0.call(this, r, k, S); }; P.computeRemoval = function (...z) { calc++; return cr0.apply(this, z); };
+    const upTo = async (n) => { withDoc((d) => { d.ops = Array.from({ length: n }, (_, i) => spot(i)); }); await waitFor(() => !P.pending, 60000, 'удаления досчитаны'); A.renderNow(false); }, last = async (n) => { await upTo(n - 1); px = 0; await upTo(n); return px; }; // сколько точек кадра пришлось посчитать ради последнего
+    try {
+      const w4 = await last(4), w45 = await last(45); ok(w45 < w4 * 2, `работы на 45-е удаление — ${(w45 / w4).toFixed(1)} от 4-го`); ok(calc === 45, `расчётов ${calc} на 45 удалений`);
+      A.renderNow(false); P.dropCaches(); A.renderNow(false); await P.idle(); ok(calc === 45, 'решения не забываются: расчётов ' + calc);
+    } finally { delete P.stage; delete P.computeRemoval; }
+  });
+  await test('Заплатка на 12 Мп: при перетаскивании считается её участок, а не весь кадр; мягкий край не зависит от тайлов', async () => {
+    const pt = (dx) => ({ id: 'pt', type: 'clone', mode: 'patch', poly: [[0.5, 0.45], [0.53, 0.45], [0.53, 0.49], [0.5, 0.49]], d: [dx, 0.02] }), uc = U.canvas; let big = 0;
+    await A.openBlob(await jpegOf(noisePic(4032, 3024, 0)), 'erase', 'заплатка 12 Мп'); await settle(); const P = A.pipe, move = (dx) => { const d = D.clone(E.doc); d.ops = [pt(dx)]; P.preview(d, E.src, E.an, { fast: 0.5 }); }; move(-0.2);
+    U.canvas = (w, h) => { big = Math.max(big, w * h); return uc(w, h); }; try { move(-0.21); } finally { U.canvas = uc; } ok(big > 0 && big < 2e6, `самый большой холст за кадр — ${(big / 1e6).toFixed(1)} Мп`);
+    await A.openBlob(await pngOf(noisePic(800, 600, 0)), 'erase', 'край заплатки'); await settle(); withDoc((n) => { n.ops = [Object.assign(pt(-0.2), { poly: [[0.4, 0.3], [0.6, 0.3], [0.62, 0.6], [0.4, 0.6]] })]; });
+    // участок вплотную к краю заплатки (на 48 Мп край мягче, чем запас тайла)
+    const S = P.makeS(E.doc, E.src, E.an, 1), all = P.stage({ x: 0, y: 0, w: 800, h: 600 }, 1, S), r = diff(P.stage({ x: 256, y: 150, w: 64, h: 240 }, 1, S), U.crop(all, 256, 150, 64, 240), 1); ok(r.over === 0, `край на стыке тайлов: расхождений ${r.over}, макс ${r.mx}`);
+  });
+  // Фото с двумя красными предметами и стопка: эффект, над ним два удаления рядом
+  const twoRed = async (nm) => {
+    const c = noisePic(900, 700, 0), x = c.getContext('2d'); x.fillStyle = '#ff0000'; for (const [u, v] of [[0.4, 0.4], [0.52, 0.42]]) { x.beginPath(); x.arc(u * 900, v * 700, 26, 0, 7); x.fill(); }
+    await A.openBlob(await pngOf(c), null, nm); await settle();
+    withDoc((n) => { n.ops = [{ id: 'fx', type: 'effect', fx: 'glow', s: 0.3 }, { id: 'e1', type: 'erase', strokes: [{ pts: [[0.4, 0.4]], w: 0.085 }] }, { id: 'e2', type: 'erase', strokes: [{ pts: [[0.52, 0.42]], w: 0.085 }] }]; }); await A.pipe.idle(); A.renderNow(false);
+  };
+  const reds = (c) => { const d = U.ctx(U.clone(c)).getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 190 && d[i + 1] < 90 && d[i + 2] < 90) n++; return n; };
+  // Сколько решений посчитано за fn(), и та же ли картинка, что при расчёте с нуля
+  const solvesIn = async (fn) => { const P = A.pipe, cr = P.computeRemoval; let n = 0; P.computeRemoval = function (...z) { n++; return cr.apply(this, z); }; try { await fn(); } finally { delete P.computeRemoval; } return n; };
+  const asNew = async () => { const P = A.pipe, a = U.clone($('#view')); P.solves.clear(); P.dropCaches(); P.gl.forget(); A.renderNow(false); await P.idle(); A.renderNow(false); return diff(a, $('#view'), 0); };
+  await test('Ползунок эффекта, поверх которого есть удаления: стёртое не возвращается, пересчёт — один раз, когда ползунок остановился', async () => {
+    await twoRed('ползунок под удалениями'); const P = A.pipe; ok(reds($('#view')) === 0, 'предметы убраны'); let seen = 0, during = 0;
+    const calc = await solvesIn(async () => {
+      const n0 = P.solves.size; E.draft = D.clone(E.doc); for (const s of [0.35, 0.4, 0.5, 0.6, 0.5, 0.4]) { E.draft.ops[0].s = s; A.renderNow(0.5); seen = Math.max(seen, reds($('#view'))); await sleep(30); } during = P.solves.size - n0;
+      A.commit(); A.renderNow(false); seen = Math.max(seen, reds($('#view'))); await P.idle(); A.renderNow(false);
+    });
+    ok(seen === 0, 'во время движения видно красных точек: ' + seen); ok(during === 0, 'расчётов за время движения: ' + during); ok(calc === 2, 'всего расчётов ' + calc + ' на 2 удаления');
+    const r = await asNew(); ok(r.over === 0, `не так, как с нуля: расхождений ${r.over}, макс ${r.mx}`);
+    // передумали: ✕ или ↶ — отменённую правку не считаем
+    const idle = await solvesIn(async () => { E.draft = D.clone(E.doc); E.draft.ops[0].s = 0.55; A.renderNow(false); ok(P.wants.size === 1, 'пересчёт заказан'); E.draft = null; A.renderNow(false); ok(P.wants.size === 0, 'пересчёт отменённой правки остался в очереди'); await P.idle(); }); ok(idle === 0, 'лишних расчётов ' + idle);
+  });
+  const fileOf = async () => decode((await A.exportNow({ format: 'png' })).blob);
+  await test('Удаление палочкой: тонкий провод убирается весь, как подсвечен; обрезка места касания предмет не возвращает', async () => {
+    const c = U.canvas(1600, 1200), x = c.getContext('2d'), g = x.createLinearGradient(0, 0, 0, 1200), dark = (k) => { const d = U.ctx(k).getImageData(0, 0, k.width, k.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] < 180) n++; return n; };
+    g.addColorStop(0, '#6fa8dc'); g.addColorStop(1, '#cfe2f3'); x.fillStyle = g; x.fillRect(0, 0, 1600, 1200); x.strokeStyle = '#141414'; x.lineWidth = 4; x.beginPath(); x.moveTo(0, 500); x.lineTo(1600, 640); x.stroke(); x.fillStyle = '#ff0000'; x.fillRect(160, 900, 1280, 70);
+    await A.openBlob(await pngOf(c), 'erase', 'провод'); await settle(); const was = dark(c), P = A.pipe, wire = { id: 'w2', type: 'erase', v: 2, strokes: [], wand: [{ u: 0.5, v: 570 / 1200, tol: 0.3 }] }, sel = P.selectionMask(E.doc, E.src, E.an, wire); ok(sel.area > 0.0025 && sel.area < 0.01, 'подсвечено ' + sel.area.toFixed(4));
+    withDoc((n) => { n.ops = [wire, { id: 'w3', type: 'erase', v: 2, strokes: [], wand: [{ u: 0.13, v: 0.78, tol: 0.25 }] }]; }); await P.idle(); A.renderNow(false); const f = await fileOf(); ok(dark(f) < was * 0.02 && reds(f) === 0, `тёмных точек было ${was}, осталось ${dark(f)}, красных ${reds(f)}`);
+    withDoc((n) => { n.geo.crop = { x: 0.35, y: 0.3, w: 0.6, h: 0.65 }; }); const now = reds($('#view')); await P.idle(); A.renderNow(false); const q = await fileOf(); ok(now === 0 && reds($('#view')) === 0 && reds(q) === 0, `место касания за обрезкой: красных сразу ${now}, потом ${reds($('#view'))}, в файле ${reds(q)}`);
+  });
+  await test('Палочка: место касания ушло за кадр при обрезке, наклоне, перспективе — предметы не возвращаются и после повторного открытия', async () => {
+    const c = noisePic(1000, 750, 0), x = c.getContext('2d'); x.fillStyle = '#ff0000'; for (const [X, Y, r] of [[625, 188, 25], [690, 625, 28]]) { x.beginPath(); x.arc(X, Y, r, 0, 7); x.fill(); } x.fillRect(12, 6, 750, 38); x.fillRect(12, 6, 38, 560);
+    await A.openBlob(await pngOf(c), null, 'палочка за кадром'); await settle(); const P = A.pipe, left = {}, full = { x: 0, y: 0, w: 1, h: 1 };
+    withDoc((n) => { n.ops = [{ id: 'b1', type: 'erase', v: 2, strokes: [{ pts: [[0.625, 0.25]], w: 0.07 }] }, { id: 'b2', type: 'erase', v: 2, strokes: [], wand: [{ u: 0.69, v: 0.833, tol: 0.25 }, { u: 0.025, v: 0.025, tol: 0.25 }] }]; }); await P.idle();
+    for (const [nm, g] of [['обрезка', { crop: { x: 0.35, y: 0.03, w: 0.6, h: 0.92 } }], ['наклон', { straighten: 5 }], ['перспектива', { persV: 0.5 }]]) {
+      withDoc((n) => { Object.assign(n.geo, { straighten: 0, persV: 0, crop: full }, g); }); P.solves.clear(); P.dropCaches(); P.gl.forget(); A.renderNow(false); await P.idle(); A.renderNow(false); left[nm] = reds($('#view')) + reds(await fileOf());
+    }
+    ok(Object.values(left).every((n) => n < 8), 'красных точек: ' + JSON.stringify(left));
+  });
+  await test('Крошечный мазок (сделан в тесной обрезке) не пропадает, когда кадр снова целый', async () => {
+    const c = noisePic(1600, 1200, 0), x = c.getContext('2d'); x.fillStyle = '#ff0000'; x.fillRect(312, 312, 1, 1); await A.openBlob(await pngOf(c), null, 'крошка'); await settle();
+    withDoc((n) => { n.ops = [{ id: 't1', type: 'erase', strokes: [{ pts: [[100 / 512, 100 / 384]], w: 0.0014 }] }]; }); await A.pipe.idle(); A.renderNow(false); const p = px(await fileOf(), 312, 312); ok(!isRed(p), 'точка осталась: ' + p);
+  });
+  await test('Заплатка закрывает крупный предмет целиком: подгонка тона доходит до середины', async () => {
+    await A.openBlob(await pngOf(noisePic(900, 700, 90)), 'erase', 'крупная заплатка'); await settle();
+    const poly = Array.from({ length: 28 }, (_, i) => [0.5 + Math.cos(i / 28 * Math.PI * 2) * 112 / 900, 0.5 + Math.sin(i / 28 * Math.PI * 2) * 112 / 700]); const put = (v) => withDoc((q) => { q.ops = [{ id: 'p2', type: 'clone', mode: 'patch', v, poly, d: [0.3, 0] }]; }); put(undefined); ok(reds($('#view')) > 1000, 'заплатка старого проекта — какой была'); put(2);
+    const f = await fileOf(); ok(reds(f) === 0 && reds($('#view')) === 0, `красных точек: в файле ${reds(f)}, на экране ${reds($('#view'))}`);
+    const mean = (X) => { const d = U.ctx(f).getImageData(X, 320, 60, 60).data, s = [0, 0, 0]; for (let i = 0; i < d.length; i++) if (i % 4 < 3) s[i % 4] += d[i] / 3600; return s; }, a = mean(420), b = mean(200); for (let t = 0; t < 3; t++) near(a[t], b[t], 20, 'тон середины, канал ' + t);
+  });
+  await test('Обрезка, наклон или поворот увели источник штампа и заплатки за кадр: на их месте всё то же', async () => {
+    const c = noisePic(1200, 900, 0), x = c.getContext('2d'); x.fillStyle = '#ff0000'; x.beginPath(); x.arc(720, 450, 40, 0, 7); x.fill(); await A.openBlob(await pngOf(c), null, 'источник за кадром'); await settle();
+    const poly = Array.from({ length: 24 }, (_, i) => [(720 + Math.cos(i / 24 * Math.PI * 2) * 54) / 1200, (450 + Math.sin(i / 24 * Math.PI * 2) * 54) / 900]);
+    for (const op of [{ id: 's9', type: 'clone', mode: 'stamp', soft: 0.5, strokes: [{ pts: [[700 / 1200, 0.5], [740 / 1200, 0.5]], w: 0.09, d: [-0.5, 0] }] }, { id: 'p9', type: 'clone', mode: 'patch', v: 2, poly, d: [-0.5, 0] }]) {
+      withDoc((n) => { n.geo = G.defGeo(); n.ops = [op]; }); const a = U.crop(await fileOf(), 360, 90, 720, 720); ok(reds(a) === 0, op.mode + ': предмет закрыт');
+      withDoc((n) => { n.geo.crop = { x: 0.3, y: 0.1, w: 0.6, h: 0.8 }; }); const b = await fileOf(), r = diff(a, b, op.mode === 'patch' ? 30 : 3); /* мягкий край заплатки — доля кадра: после обрезки он уже */ ok(r.over === 0, `${op.mode}, обрезка: расхождений ${r.over}, макс ${r.mx}`);
+      const v = $('#view'), q = U.canvas(v.width, v.height); q.getContext('2d').drawImage(b, 0, 0, v.width, v.height); ok(diff(U.clone(v), q, 60).over / (v.width * v.height * 3) < 0.02, op.mode + ': экран — как файл');
+      withDoc((n) => { n.geo = Object.assign(G.defGeo(), { rot: 1, flipH: true, straighten: 6, crop: { x: 0.1, y: 0.05, w: 0.8, h: 0.55 } }); }); const t = await fileOf(); ok(reds(t) === 0, op.mode + ', наклон и поворот: красных точек ' + reds(t));
+    }
+    // в отрезанном источнике до этого стёрли предмет: и после повторного открытия проекта он в копии не появляется
+    const c2 = noisePic(1200, 900, 0), x2 = c2.getContext('2d'), P = A.pipe; x2.fillStyle = '#ff0000'; x2.beginPath(); x2.arc(150, 450, 36, 0, 7); x2.fill(); await A.openBlob(await pngOf(c2), null, 'стёртое в источнике'); await settle();
+    withDoc((n) => { n.ops = [{ id: 'e9', type: 'erase', strokes: [{ pts: [[150 / 1200, 0.5]], w: 0.08 }] }, { id: 's8', type: 'clone', mode: 'stamp', soft: 0.5, strokes: [{ pts: [[700 / 1200, 0.5], [750 / 1200, 0.5]], w: 0.11, d: [-575 / 1200, 0] }] }]; });
+    await P.idle(); A.renderNow(false); const want = U.crop(await fileOf(), 360, 90, 720, 720); ok(reds(want) === 0, 'до обрезки: красных точек ' + reds(want));
+    withDoc((n) => { n.geo.crop = { x: 0.3, y: 0.1, w: 0.6, h: 0.8 }; }); P.solves.clear(); P.dropCaches(); const f = await fileOf(), fr = diff(want, f, 3); ok(fr.over === 0, 'файл сразу после открытия: расхождений ' + fr.over + ', макс ' + fr.mx);
+    P.solves.clear(); P.dropCaches(); A.renderNow(false); await P.idle(); A.renderNow(false); ok(reds($('#view')) === 0, 'экран после открытия: красных точек ' + reds($('#view')));
+  });
+  await test('Наклон, перспектива, поворот и обрезка после удаления: стёртое не возвращается ни на кадр; вход в «Кадр» ничего не пересчитывает', async () => {
+    await twoRed('геометрия после удаления'); const P = A.pipe, back = {};
+    for (const [nm, fn] of Object.entries({ наклон: (g) => { g.straighten = 7; }, перспектива: (g) => { g.persV = 0.3; g.persH = -0.2; }, поворот: (g) => { g.rot = 1; g.flipH = true; }, обрезка: (g) => { g.crop = { x: 0.2, y: 0.15, w: 0.6, h: 0.7 }; } })) {
+      const was = D.clone(E.doc); withDoc((n) => fn(n.geo)); back[nm] = reds($('#view')); await P.idle(); A.renderNow(false); back[nm] += reds($('#view')); const r = await asNew(); ok(r.over === 0, `${nm}: не так, как с нуля: ${r.over}, макс ${r.mx}`); withDoc((n) => { n.geo = was.geo; }); await P.idle(); A.renderNow(false);
+    }
+    ok(Object.values(back).every((n) => n === 0), 'видно красных точек: ' + JSON.stringify(back));
+    // обрезка прошла через место удаления, потом стала шире: заливка за прежним краем — из того решения, где она есть
+    const geo = D.clone(E.doc).geo; withDoc((n) => { n.geo.crop = { x: 0.41, y: 0.1, w: 0.5, h: 0.8 }; }); await P.idle(); A.renderNow(false); withDoc((n) => { n.geo.crop = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 }; }); const cut = reds($('#view')); ok(cut === 0, 'обрезка шире: видно красных точек ' + cut); await P.idle(); withDoc((n) => { n.geo = geo; }); await P.idle(); A.renderNow(false);
+    const n = await solvesIn(async () => { A.setTab('crop'); A.renderNow(false); await P.idle(); A.setTab(null); A.renderNow(false); await P.idle(); }); ok(n === 0, 'расчётов при входе в «Кадр»: ' + n);
+  });
+  await test('Сильная перспектива: края стёртых предметов не возвращаются, а мазок под ней стирает ровно закрашенное', async () => {
+    const c = noisePic(1000, 750, 0), x = c.getContext('2d'), at = [[0.09, 0.1], [0.91, 0.1], [0.91, 0.9], [0.09, 0.9]]; x.fillStyle = '#ff0000'; for (const [u, v] of at) { x.beginPath(); x.arc(u * 1000, v * 750, 26, 0, 7); x.fill(); }
+    await A.openBlob(await pngOf(c), null, 'сильная перспектива'); await settle(); const P = A.pipe, left = {}; withDoc((n) => { n.ops = at.map((p, i) => ({ id: 'q' + i, type: 'erase', v: 2, strokes: [{ pts: [p], w: 0.062 }] })); }); await P.idle();
+    for (const [pv, ph] of [[1, 0], [-1, 0.5], [0.6, -1]]) { withDoc((n) => { n.geo.persV = pv; n.geo.persH = ph; }); await P.idle(); A.renderNow(false); const f = await fileOf(); left[pv + ' ' + ph] = reds($('#view')) + reds(f); }
+    ok(Object.values(left).every((n) => !n), 'красных точек: ' + JSON.stringify(left));
+    withDoc((n) => { n.ops = []; n.geo.persV = 1; n.geo.persH = 0; }); A.setTab('erase'); click('[data-act="rmmode"][data-v="brush"]'); ptr('pointerdown', 0.4, 0.15, 6); for (let i = 1; i <= 7; i++) ptr('pointermove', 0.4, 0.15 + i * 0.1, 6); ptr('pointerup', 0.4, 0.85, 6);
+    const st = E.erase[0], I = E.P.S.info; ok(st && st.pts.length > 6, 'мазок есть'); const [u, v] = st.pts[0];
+    const wide = (y) => { const S = P.makeS(E.doc, E.src, E.an, 512 / Math.max(I.gw, I.gh)), r = P.removalMaskLow({ strokes: [st], v: 2 }, { S }), q = Math.round(y * (r.H - 1)) * r.W; let n = 0; for (let x = 0; x < r.W; x++) if (r.m[q + x]) n++; return n; };
+    for (const y of [0.2, 0.5, 0.8]) near(wide(y), E.eraseSize * 512, 2, `ширина мазка на высоте ${y}, px`); // по всей длине — как закрашено
+    { const ui = $('#ui'), d = U.ctx(ui).getImageData(0, Math.round(ui.height * 0.5), ui.width, 1).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 60) n++; near(n, E.eraseSize * Math.max(I.gw, I.gh) / I.gw * ui.width, 1.6, 'ширина мазка на экране, px'); }
+    const geo = D.clone(E.doc).geo; E.doc.geo.persV = 0; const top = wide(0.2), low = wide(0.6); E.doc.geo = geo; ok(top < low * 0.9, `без перспективы мазок сжат там, где кадр был раздвинут: ${top}, ${low}`);
+    click('[data-act="erase-do"]'); await waitFor(() => E.doc.ops.length === 1, 20000); await P.idle(); ok(E.doc.ops[0].v === 2, 'новое удаление помечено'); A.toolNo();
+    // удаление из старого проекта (без метки) — прежней ширины
+    const hole = async (mark) => { withDoc((n) => { n.ops = [{ id: 'old', type: 'erase', v: mark, strokes: [{ pts: [[u, v]], w: 0.062 }] }]; }); await P.idle(); const j = [...P.solves.values()].pop(); return j.res.area; }, big = await hole(2), old = await hole(undefined); near(old, Math.PI * (0.062 * 1000 * I.sc / 2) ** 2 / I.gw / I.gh, old * 0.06, 'старый мазок, доля кадра'); ok(big > old * 1.5, `новый ${big}, старый ${old}`);
+  });
+  await test('Правка ушла дальше, пока второе удаление ждало первого: решение для прежней картинки не портится', async () => {
+    await twoRed('черновик меняется'); const P = A.pipe; P.solves.clear(); P.dropCaches(); if (P.seen) P.seen.clear();
+    E.draft = D.clone(E.doc); E.draft.ops[0].s = 0.7; A.renderNow(false); E.draft.ops[0].s = 0.1; E.draft.geo.straighten = 9; await P.idle(); // считается картинка с 0.7, а черновик уже другой
+    E.draft = null; withDoc((n) => { n.ops[0].s = 0.7; }); await P.idle(); A.renderNow(false); const r = await asNew(); ok(r.over === 0, `расхождений ${r.over}, макс ${r.mx}`);
+  });
+  await test('Больше сорока решений: удаления фото и миниатюр шаблонов не вытесняют друг друга', async () => {
+    await A.openBlob(await jpegOf(noisePic(900, 700, 0)), null, 'вытеснение'); await settle(); const P = A.pipe, d = D.clone(E.doc); d.ops = Array.from({ length: 24 }, (_, i) => ({ id: 'v' + i, type: 'erase', strokes: [{ pts: [[0.1 + (i % 8) * 0.11, 0.2 + Math.floor(i / 8) * 0.25]], w: 0.015 }] }));
+    const p = U.fit(E.src.proxy, 200), ms = Object.assign(Object.create(PXSource.prototype), { id: E.src.id + ':м', w: E.src.w, h: E.src.h, proxy: p, ps: p.width / E.src.w, exif: {}, m: [1, 0, 0, 1, 0, 0] });
+    A.setDoc(d); A.renderNow(false); await P.idle(); P.preview(d, ms, E.an, {}); await P.idle(); A.renderNow(false);
+    const n = await solvesIn(async () => { for (let i = 0; i < 2; i++) { P.dropCaches(); P.preview(d, ms, E.an, {}); P.dropCaches(); A.renderNow(false); await P.idle(); } }); ok(n === 0, 'пересчитано заново: ' + n);
+    const own = await solvesIn(async () => { P.preview(d, Object.assign(Object.create(PXSource.prototype), ms, { id: E.src.id + ':м2', of: E.src }), E.an, {}); await P.idle(); }); ok(own === 0, 'миниатюра шаблона берёт решения самого фото: расчётов ' + own);
+  });
+  await test('Удаление на фото с прозрачностью: остаток фона становится прозрачным, у края фигуры — без чёрных пятен', async () => {
+    const c = U.canvas(700, 500), x = c.getContext('2d'), black = (k) => { const q = U.ctx(k).getImageData(0, 0, 540, k.height).data; let n = 0; for (let i = 0; i < q.length; i += 4) if (q[i + 3] > 60 && q[i] + q[i + 1] + q[i + 2] < 90) n++; return n; };
+    for (let i = 0; i < 5120; i++) { const v = (i * 7919) % 17; x.fillStyle = `rgb(${v},${v},${v})`; x.fillRect(560 + (i % 40) * 3, 56 + Math.floor(i / 40) * 3, 3, 3); } x.fillStyle = '#ff3030'; x.fillRect(606, 236, 28, 28); x.fillStyle = '#d08040'; x.fillRect(250, 60, 260, 380); for (let i = 0; i < 400; i++) { x.fillStyle = `hsl(${20 + (i * 37) % 30},60%,${40 + (i * 13) % 25}%)`; x.fillRect(254 + (i * 71) % 245, 64 + (i * 53) % 365, 7, 7); } x.fillStyle = '#20a0ff'; x.fillRect(60, 200, 50, 40); x.fillRect(250, 230, 36, 36);
+    await A.openBlob(await pngOf(c), null, 'прозрачность'); await settle(); const P = A.pipe;
+    withDoc((n) => { n.ops = [{ id: 'a1', type: 'erase', strokes: [{ pts: [[60 / 700, 0.44], [110 / 700, 0.44]], w: 0.1 }] }, { id: 'a2', type: 'erase', strokes: [{ pts: [[266 / 700, 248 / 500]], w: 0.085 }] }, { id: 'a3', type: 'erase', strokes: [{ pts: [[620 / 700, 0.5]], w: 0.09 }] }]; }); await P.idle(); A.renderNow(false);
+    const f = await decode((await A.exportNow({ format: 'png' })).blob); ok(px(f, 85, 220)[3] === 0, 'остаток фона: непрозрачность ' + px(f, 85, 220)[3]); ok(black(f) === 0, 'чёрных точек ' + black(f)); const e = px(f, 300, 248); ok(e[3] === 255 && e[0] > e[2] + 40, 'фигура у края цела: ' + e);
+    // чёрное и прозрачное — не одно и то же: в чёрном предмете нет дыр
+    const q = U.ctx(f).getImageData(570, 200, 100, 100).data; let bad = 0; for (let i = 0; i < q.length; i += 4) if (q[i + 3] < 255 || q[i] > 40) bad++; ok(bad === 0, 'чёрный предмет: прозрачных или красных точек ' + bad);
+    // палочка: чёрный предмет не сливается с пустотой, касание пустоты ничего не выделяет
+    withDoc((n) => { n.ops = [{ id: 'a4', type: 'erase', strokes: [], wand: [{ u: 580 / 700, v: 0.2, tol: 0.25 }, { u: 0.02, v: 0.02, tol: 0.25 }] }]; }); await P.idle(); A.renderNow(false); const w = await decode((await A.exportNow({ format: 'png' })).blob), wa = [[580, 100], [20, 20], [530, 250], [380, 250]].map(([X, Y]) => px(w, X, Y)[3]); ok(!wa[0] && !wa[1] && !wa[2] && wa[3] === 255, 'палочка: непрозрачность предмета, пустоты (два места) и фигуры ' + wa);
+    // заплатка с заходом за край фигуры её не темнит
+    withDoc((n) => { n.ops = [{ id: 'p3', type: 'clone', mode: 'patch', poly: [[0.33, 0.6], [0.45, 0.6], [0.45, 0.8], [0.33, 0.8]], d: [0.12, -0.1] }]; }); A.renderNow(false); ok(black($('#view')) === 0, 'заплатка у края: чёрных точек ' + black($('#view')));
+    withDoc((n) => { n.ops = [{ id: 's1', type: 'clone', mode: 'stamp', soft: 0.5, strokes: [{ pts: [[380 / 700, 0.4], [380 / 700, 0.6]], w: 0.08, d: [-220 / 700, 0.3] }] }]; }); A.renderNow(false); ok(black($('#view')) === 0, 'штамп с прозрачного места: чёрных точек ' + black($('#view')));
+    const p = U.fit(E.src.proxy, 200), ms = Object.assign(Object.create(PXSource.prototype), { id: E.src.id + ':м', w: E.src.w, h: E.src.h, proxy: p, ps: p.width / E.src.w, exif: {}, m: [1, 0, 0, 1, 0, 0], of: E.src }); P.preview(E.doc, ms, E.an, {}); const t = U.clone(P.gl.c), z = U.ctx(t).getImageData(0, 0, Math.floor(t.width * 0.75), t.height).data; let dk = 0; for (let i = 0; i < z.length; i += 4) if (z[i + 3] > 60 && z[i] + z[i + 1] + z[i + 2] < 90) dk++; ok(dk === 0, 'миниатюра шаблона: чёрных точек ' + dk); A.renderNow(false);
+  });
+  await test('Удаление у края вырезанной фигуры: край продолжается, а не выкушен', async () => {
+    const W = 1200, H = 900, R = 54, all = [];
+    const paint = (hue) => { const c = U.canvas(W, H), x = c.getContext('2d'), q = U.rng(hue); x.fillStyle = `hsl(${hue},45%,55%)`; x.fillRect(0, 0, W, H); for (let i = 0; i < 2600; i++) { x.fillStyle = `hsl(${hue + q() * 40},${35 + q() * 30}%,${40 + q() * 30}%)`; x.beginPath(); x.arc(q() * W, q() * H, 3 + q() * 12, 0, 7); x.fill(); } return c; };
+    const body = (y) => { y.beginPath(); y.ellipse(600, 250, 130, 160, 0, 0, 7); y.fill(); y.fillRect(410, 380, 380, 520); }, strap = (y, w = 50) => { y.lineWidth = w; y.moveTo(150, 150); y.quadraticCurveTo(650, 380, 1050, 750); y.stroke(); }, wide = (y) => strap(y, 80);
+    for (const [sx, sy, hue, shape, r = R] of [[722, 238, 200, body, 18], [504, 144, 215, body], [690, 130, 330, body], [735, 250, 100, body], [625, 415, 120, strap], [625, 415, 0, strap], [625, 415, 40, wide], [0, 500, 260, body]]) { // маленький мазок на круглом боку; поперёк лямки (цветной, чёрной, широкой); поперёк всего фото
+      const c = paint(hue), x = c.getContext('2d'), m = U.canvas(W, H); if (!hue) { x.fillStyle = 'rgba(0,0,0,.95)'; x.fillRect(0, 0, W, H); } shape(m.getContext('2d')); x.globalCompositeOperation = 'destination-in'; x.drawImage(m, 0, 0);
+      await A.openBlob(await pngOf(c), null, 'край фигуры'); await settle(); withDoc((n) => { n.ops = [{ id: 'k1', type: 'erase', strokes: [{ pts: sx ? [[sx / W, sy / H]] : [[0, sy / H], [1, sy / H + 0.05]], w: (sx ? 2 * r : 40) / W }] }]; }); await A.pipe.idle(); A.renderNow(false);
+      const a = U.ctx(m).getImageData(0, 0, W, H).data, b = U.ctx(await decode((await A.exportNow({ format: 'png' })).blob)).getImageData(0, 0, W, H).data; let bite = 0, grow = 0; for (let i = 3; i < a.length; i += 4) { if (a[i] > 200 && b[i] < 60) bite++; if (a[i] < 60 && b[i] > 200) grow++; } all.push(Math.round((bite + grow) / (Math.PI * r * r) * 100));
+    }
+    ok(Math.max(...all) <= 5, 'край изменился на столько % мазка: ' + all);
+  });
+  await test('Удаление на мягком, растушёванном крае: плавный переход остаётся плавным', async () => {
+    const c = noisePic(900, 600, 0), x = c.getContext('2d'), g = x.createLinearGradient(330, 0, 480, 0); g.addColorStop(0, '#000'); g.addColorStop(1, 'rgba(0,0,0,0)'); x.globalCompositeOperation = 'destination-in'; x.fillStyle = g; x.fillRect(0, 0, 900, 600);
+    await A.openBlob(await pngOf(c), null, 'мягкий край'); await settle(); withDoc((n) => { n.ops = [{ id: 'm1', type: 'erase', strokes: [{ pts: [[405 / 900, 0.5]], w: 0.08 }] }]; }); await A.pipe.idle(); A.renderNow(false);
+    const a = U.ctx(c).getImageData(369, 264, 72, 72).data, b = U.ctx(await fileOf()).getImageData(369, 264, 72, 72).data; let s = 0, m = 0; for (let i = 3; i < a.length; i += 4) { const e = Math.abs(a[i] - b[i]); s += e; m = Math.max(m, e); }
+    ok(s / 5184 < 8 && m < 45, `непрозрачность отличается в среднем на ${(s / 5184).toFixed(1)}, больше всего на ${m}`);
+  });
+  await test('Человек найден уже после удаления: заливка пересчитывается по картинке с маской', async () => {
+    await twoRed('поздняя маска'); const P = A.pipe, real = PX.ai.personMask, m = U.canvas(225, 175), y = m.getContext('2d'); y.fillStyle = '#fff'; y.fillRect(70, 40, 80, 135); let give = null;
+    PX.ai.personMask = () => new Promise((r) => { give = () => r(m); }); E.an.personMask = null; // сеть ответит, когда удаления уже посчитаны
+    try {
+      withDoc((n) => { n.ops = [{ id: 'bk', type: 'effect', fx: 'portrait', s: 0.8 }].concat(n.ops.slice(1)); }); await P.idle(); A.renderNow(false); A.setTab('bg'); ok(give, 'маску спросили');
+      const n = await solvesIn(async () => { const p = E.an.maskP; give(); await p; A.renderNow(false); await P.idle(); A.renderNow(false); }); ok(n === 2, 'пересчитано ' + n + ' удаления из 2'); ok(reds($('#view')) === 0, 'предметы убраны');
+      const r = await asNew(); ok(r.over === 0, `не так, как с нуля: расхождений ${r.over}, макс ${r.mx}`);
+      // маска пришла, пока считалось второе удаление: заново — оба, и второе — после первого
+      A.toolNo(); E.an.personMask = null; P.solves.clear(); P.dropCaches(); give = null; const cr = P.computeRemoval; let c = 0;
+      P.computeRemoval = async function (...z) { const v = await cr.apply(this, z); if (++c === 2) { const p = E.an.maskP; give(); await p; } return v; };
+      try { withDoc((n) => { n.ops[0].s = 0.6; }); await P.idle(); A.renderNow(false); } finally { delete P.computeRemoval; }
+      ok(give && c === 4, 'расчётов ' + c + ' вместо 4'); const q = await asNew(); ok(q.over === 0, `маска посреди цепочки: расхождений ${q.over}, макс ${q.mx}`);
+    } finally { PX.ai.personMask = real; if (E.an) E.an.personMask = null; if (E.tab) A.toolNo(); }
   });
   await test('Удаление на 12 Мп: тонкие прямые (вертикальная и наклонная) продолжаются сквозь дыру, без «эха»', async () => {
     const W = 4032, H = 3024, c = U.canvas(W, H), x = c.getContext('2d'), R = W * 0.06, cx2 = W * 0.7, cy = H / 2, k = 1 / Math.tan(Math.PI / 3);
@@ -1912,6 +2276,18 @@
     click('[data-ctab="canvas"]'); click('[data-size="4096"]'); click('#c-done'); await waitFor(() => out, 60000, 'коллаж собран'); ok(Math.max(out.width, out.height) === 4096, 'размер ' + out.width);
     await A.openBlob(await new Promise((r2) => out.toBlob(r2, 'image/jpeg', 0.9)), 'filters', 'Коллаж'); ok(E.src.w === 4096, 'в редакторе');
     await PXDB.deleteProject(E.proj.id); A.closeEditor();
+  });
+  await test('Коллаж и миниатюры: приложение свернули сразу после отрисовки — по возвращении нарисованы заново, в фоне не рисуются', async () => {
+    let H = false; const set = (h) => { H = h; document.dispatchEvent(new Event('visibilitychange')); }, clear = (c) => c.getContext('2d').clearRect(0, 0, c.width, c.height), proto = PX.GL.Engine.prototype, r0 = proto.render;
+    // то, что видеочип рисовал у самого сворачивания, iOS могла отбросить: холсты пустые, ошибок нет
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => H });
+    try {
+      A.closeEditor(); ok(await CL.open([await colorFile('#c04020'), await colorFile('#2040c0')], () => {}), 'коллаж открыт'); const it = CL.state.items[0], cv = $('#ccv'); it.color.filter = { id: 'noir', k: 1 }; CL.redrawNow(); const ref = U.clone(cv);
+      clear(it.gk[1]); CL.redrawNow(); ok(diff(U.clone(cv), ref, 2).over > 1000, 'пустая ячейка заметна'); set(true); set(false); ok(diff(U.clone(cv), ref, 2).over === 0, 'ячейка коллажа нарисована заново'); CL.close();
+      await A.openBlob(await jpeg(400, 300), 'filters', 'миниатюры'); await settle(); const all = () => $$('#thumbs canvas[data-fid]'), full = (c) => c.width === 136 && px(c, 68, 68)[3] > 0; await waitFor(() => all().length > 4 && all().every(full), 8000, 'миниатюры');
+      for (const c of all()) { clear(c); clear(E.thumbCache.get(E.src.id + '|f|' + c.dataset.fid)); } set(true); set(false); await waitFor(() => all().every(full), 5000, 'миниатюры нарисованы заново');
+      let bg = 0; proto.render = function (...a) { if (H && this !== A.pipe.gl) bg++; return r0.apply(this, a); }; set(true); E.thumbCache.dropPhotos(); E.thumbsFor = null; tab(null); tab('filters'); await sleep(400); ok(!bg, 'в свёрнутом приложении миниатюры ждут: нарисовано ' + bg); set(false); await waitFor(() => all().every(full), 5000, 'после возвращения дорисованы');
+    } finally { proto.render = r0; delete document.hidden; }
   });
   await test('Коллаж: 20 фото, все раскладки рисуются', async () => {
     const files = []; for (let i = 0; i < 22; i++) files.push(await colorFile(`hsl(${i * 16},80%,50%)`, 120, 90 + i * 5));

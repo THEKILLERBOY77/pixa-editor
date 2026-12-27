@@ -19,6 +19,14 @@
   const LOST = 'Видеопамять сброшена системой — повторите сохранение';
   const TOO_BIG = 'Эффекты сдвигают пиксели слишком далеко для сохранения в полном размере. Уменьшите силу самых сильных эффектов или уберите часть из них';
   const release = (c) => { if (c && c.width) { c.width = 0; c.height = 0; } };
+  // Приложение свернули — iOS молча отбрасывает работу видеочипа: контекст цел, ошибок нет, а холст пустой.
+  // hides — сколько раз сворачивали; shown() — ждёт, пока страница на экране: в фоне кадр анимации не приходит
+  // (таймер — на случай, когда браузер не рисует и видимую страницу); spoiled(t) — нарисованное в момент t могло пропасть:
+  // приложение было свёрнуто или его свернули не позже 1,5 с после этого (событие приходит чуть позже, чем отказывает видеочип).
+  let hides = 0, hidAt = -1e9, backAt = -1e9;
+  if (root.document) document.addEventListener('visibilitychange', () => { if (document.hidden) { hides++; hidAt = performance.now(); } else backAt = performance.now(); });
+  const spoiled = (t) => t > hidAt - 1500 && (document.hidden || t < backAt);
+  const shown = () => new Promise((r) => { const ok = () => { if (!document.hidden) { clearInterval(t); r(); } }, t = setInterval(ok, 500); requestAnimationFrame(ok); });
   const FILL = { color: 0, grad: 1, blur: 2 };
   // Запас операции по краю: число (одинаково по осям) или [по x, по y] → [mx, my] в целых px
   const mxy = (m) => (Array.isArray(m) ? [Math.ceil(m[0] || 0), Math.ceil(m[1] || 0)] : [Math.ceil(m || 0), Math.ceil(m || 0)]);
@@ -77,8 +85,9 @@
     return { key, c };
   }
 
+  let lcN = 0; // номер общей копии: видеокарта держит карты именно этой копии (список правок тот же, а картинка могла измениться)
   class Pipeline {
-    constructor() { this.cache = new Map(); this.levels = new Map(); this.fxCache = new Map(); this.gl = null; this.glExport = null; this.Lcache = null; this.glWait = 5000; }
+    constructor() { this.cache = new Map(); this.levels = new Map(); this.fxCache = new Map(); this.gl = null; this.glExport = null; this.Lcache = this.LcacheO = null; this.glWait = 5000; }
 
     // Контекст масштаба: документ, геометрия, масштаб s относительно полного размера кадра G.
     makeS(doc, src, analysis, s, opts = {}) {
@@ -86,9 +95,9 @@
       const GW = Math.max(1, Math.round(info.gw * s)), GH = Math.max(1, Math.round(info.gh * s));
       const sx = GW / info.gw, sy = GH / info.gh;
       const ops = opts.original ? [] : doc.ops.filter((o) => o.enabled !== false);
-      const base = `${src.id}|${JSON.stringify(doc.geo)}|${opts.noCrop ? 1 : 0}|${GW}x${GH}`;
+      const base = `${src.id}|${JSON.stringify(doc.geo)}|${opts.noCrop ? 1 : 0}|${GW}x${GH}${opts.full ? 'F' : ''}`; // F — из полного кадра, а не из копии для экрана: масштаб может совпасть, резкость — нет
       const opsKeys = [base]; for (let i = 0; i < ops.length; i++) opsKeys.push(opsKeys[i] + '|' + JSON.stringify(ops[i]));
-      return { doc, src, analysis, info, GW, GH, sx, sy, ops, opsKeys, full: opts.full || null, cache: !!opts.cache, gl: opts.gl || this.gl, noCrop: opts.noCrop };
+      return { doc, src, analysis, info, s, GW, GH, sx, sy, ops, opsKeys, full: opts.full || null, cache: !!opts.cache, gl: opts.gl || this.gl, noCrop: opts.noCrop };
     }
     // F участка: px исходника → px участка (3×3)
     Fr(rect, S) { return P3.mul(P3.fromA(M.chain(M.T(-rect.x, -rect.y), M.S(S.sx, S.sy))), S.info.F); }
@@ -133,6 +142,7 @@
     stage(rect, k, S) {
       const key = S.cache ? `${S.opsKeys[k]}|${G.R.key(rect)}` : null;
       if (key && this.cache.has(key)) { const v = this.cache.get(key); this.cache.delete(key); this.cache.set(key, v); return v; }
+      if (!key && k > 0) { const b = this.readyAt(rect, k, S); if (b) { const c = U.canvas(b.w, b.h); U.ctx(c).putImageData(new ImageData(b.d, b.w, b.h), 0, 0); return c; } }
       let out;
       if (k === 0) {
         out = U.canvas(rect.w, rect.h);
@@ -140,19 +150,23 @@
       } else {
         const op = S.ops[k - 1], def = OPS[op.type];
         if (!def) out = this.stage(rect, k - 1, S);
-        else {
+        else if (def.run) { // удаления, штампы и заплатки подряд — на одном холсте, от ближайшего готового шага
+          let j = k - 1; while (j > 0 && (OPS[S.ops[j - 1].type] || {}).run && !this.readyAt(rect, j, S)) j--;
+          out = def.run(this, rect, j, k, S);
+        } else {
           const [mx, my] = mxy(def.margin(op, this.rc(rect, S)));
           const inR = G.R.clamp(G.R.expand(rect, mx, my), S.GW, S.GH);
           // эффект, который сам берёт пиксели из других мест кадра, входной участок не считает
           const input = def.pull && def.pull(op) ? null : this.stage(inR, k - 1, S);
-          const rc = this.rc(inR, S); rc.kIndex = k;
+          const rc = this.rc(inR, S); rc.kIndex = k; rc.need = { x: rect.x - inR.x, y: rect.y - inR.y, w: rect.w, h: rect.h }; // остальное — запас, его обрежем
           const res = def.apply(input, op, rc, this, S);
           const same = inR.x === rect.x && inR.y === rect.y && inR.w === rect.w && inR.h === rect.h;
           out = same ? res : U.crop(res, rect.x - inR.x, rect.y - inR.y, rect.w, rect.h);
           if (!S.cache) { if (res !== input) release(input); if (!same) release(res); }
         }
       }
-      if (key) { this.cache.set(key, out); while (this.cache.size > 10) this.cache.delete(this.cache.keys().next().value); }
+      // keep — холст хранит конвейер и больше не меняет: движок эффектов может держать его в видеопамяти
+      if (key) { out.keep = true; this.cache.set(key, out); while (this.cache.size > 10) this.cache.delete(this.cache.keys().next().value); }
       return out;
     }
 
@@ -162,13 +176,15 @@
       const S2 = Math.abs(s - S.sx) < 1e-9 ? S : this.makeS(S.doc, S.src, S.analysis, s, { full: S.full, gl: S.gl, noCrop: S.noCrop });
       const key = S2.opsKeys[k] + '|lvl';
       let v = this.levels.get(key);
-      if (!v) {
+      if (v) { this.levels.delete(key); this.levels.set(key, v); } // нужная сейчас — в конец очереди на удаление
+      else {
         const whole = { x: 0, y: 0, w: S2.GW, h: S2.GH };
         const c = S2 === S && S.cache ? this.stage(whole, k, S) : this.stage(whole, k, Object.assign({}, S2, { cache: false }));
-        v = { c, key, S: S2, buf: null };
+        c.keep = true;
+        // buf — пиксели копии: читаются, только если нужны (эффект на видеочипе берёт сам холст)
+        v = { c, key, S: S2, b: null, get buf() { return this.b || (this.b = { w: this.c.width, h: this.c.height, d: U.ctx(this.c).getImageData(0, 0, this.c.width, this.c.height).data }); } };
         this.levels.set(key, v); while (this.levels.size > 4) this.levels.delete(this.levels.keys().next().value);
       }
-      if (!v.buf) v.buf = { w: v.c.width, h: v.c.height, d: U.ctx(v.c).getImageData(0, 0, v.c.width, v.c.height).data };
       return v;
     }
     // Маска человека на участке rect (0..255) или null
@@ -177,16 +193,19 @@
       const m = U.canvas(rect.w, rect.h), mx = m.getContext('2d', { willReadFrequently: true });
       this.drawSrc(mx, rect, S, mk); const r = PX.ai.maskArray(m); release(m); return r;
     }
+    // В картинке после k шагов может быть прозрачность (и у своего фото-фона — PNG)
+    seeThrough(S, k) { return !!(S.src.of || S.src).hasAlpha || S.ops.slice(0, k).some((o) => o.type === 'bg' && (o.mode === 'transparent' || o.mode === 'photo')); }
     // Доступ эффекта к конвейеру: общая уменьшенная копия, другие места кадра, маска человека, маска-кисть
     effectCtx(op, rc, S) {
       const P = this, k = rc.kIndex, inR = rc.rect, LOWL = PX.effects.LOW;
       let lowV = null; const low = () => lowV || (lowV = P.level(S, k - 1, LOWL));
       return {
-        w: inR.w, h: inR.h, cache: P.fxCache,
+        w: inR.w, h: inR.h, need: rc.need, cache: P.fxCache, own: !S.cache, // own — холст input() никому больше не нужен
+        alpha: P.seeThrough(S, k - 1),
         input: () => P.stage(inR, k - 1, S),
-        lowKey: () => low().key, lowBuf: () => low().buf,
-        // r — прямоугольник кадра (px масштаба S); буфер покрывает его в масштабе f
-        region: (r) => P.regionAt(S, k - 1, r),
+        lowKey: () => low().key, lowBuf: () => low().buf, lowCanvas: () => low().c,
+        // r — прямоугольник кадра (px масштаба S); буфер (или холст) покрывает его в масштабе f
+        region: (r) => P.regionAt(S, k - 1, r), regionCanvas: (r) => P.regionCv(S, k - 1, r),
         person: () => P.personArr(inR, S),
         personLow: () => { const v = low(); return P.personArr({ x: 0, y: 0, w: v.S.GW, h: v.S.GH }, v.S); },
         mask: () => P.effMask(op, rc, S),
@@ -227,14 +246,15 @@
       const S = this.makeS(doc, src, analysis, sL, { cache: false, gl, noCrop: opts.noCrop, original: opts.original });
       const key = S.opsKeys[S.ops.length];
       // stale — быстрый кадр при перетаскивании: годится прежняя копия того же фото и кадрирования
-      if (this.Lcache && (this.Lcache.key === key || (opts.stale && (this.Lcache.key + '|').startsWith(S.opsKeys[0] + '|')))) return this.Lcache;
+      // копия исходника («до» в сравнении половинками) — отдельно: иначе её взяла бы вместо своей половина «после»
+      const slot = opts.original ? 'LcacheO' : 'Lcache', C = this[slot];
+      if (C && (C.key === key || (opts.stale && (C.key + '|').startsWith(S.opsKeys[0] + '|')))) return C;
       const L = this.stage({ x: 0, y: 0, w: S.GW, h: S.GH }, S.ops.length, S);
       const d = U.ctx(L).getImageData(0, 0, L.width, L.height).data, n = L.width * L.height, lum = new Float32Array(n);
       for (let i = 0; i < n; i++) lum[i] = d[i * 4] * 0.2126 + d[i * 4 + 1] * 0.7152 + d[i * 4 + 2] * 0.0722;
       const sorted = Float32Array.from(lum).sort(), thr = sorted[Math.floor(n * 0.995)];
       let r = 0, g = 0, b = 0, c = 0; for (let i = 0; i < n; i++) if (lum[i] >= thr) { r += d[i * 4]; g += d[i * 4 + 1]; b += d[i * 4 + 2]; c++; }
-      this.Lcache = { key, L, air: c ? [r / c / 255, g / c / 255, b / c / 255] : [0.85, 0.85, 0.85] };
-      return this.Lcache;
+      return (this[slot] = { key, id: ++lcN, L, air: c ? [r / c / 255, g / c / 255, b / c / 255] : [0.85, 0.85, 0.85] });
     }
 
     // Параметры рамки/холста в масштабе
@@ -256,18 +276,21 @@
       // контекст терялся: участки с перспективой (Engine.warp) могли закэшироваться пустыми
       if (this.gl.gen !== this.glGen) { if (this.glGen != null) this.dropCaches(); this.glGen = this.gl.gen; }
       // fast: true — половина прокси; число — свой масштаб (ползунки эффектов, мельче половины — без пересчёта общей копии)
-      const f = opts.fast === true ? 0.5 : opts.fast || 1, s = src.ps * f;
-      const S = this.makeS(doc, src, analysis, s, { cache: true, noCrop: opts.noCrop, original: opts.original });
+      const f = opts.fast === true ? 0.5 : opts.fast || 1, s = src.ps * f, was = [...this.cache.values()];
+      const S = this.makeS(doc, src, analysis, s, { cache: true, noCrop: opts.noCrop, original: opts.original }); this.ask(S);
       const F = this.frameAt(doc, S, { noFrame: opts.noCrop });
       const Lc = this.globalL(doc, src, analysis, this.gl, Object.assign({ stale: f < 0.5 && !opts.original }, opts));
       const params = this.params(doc, S, Lc, opts.original);
       const cpu = this.stage({ x: 0, y: 0, w: S.GW, h: S.GH }, S.ops.length, S);
-      this.gl.setGlobal(Lc.L, params, Lc.key);
+      this.gl.setGlobal(Lc.L, params, Lc.id);
       this.gl.setCurve(params.curve); this.gl.setLUT(PXFilters.lut(params.lutId), params.lutId);
       this.gl.setImage(cpu);
       const O = { x: 0, y: 0, w: F.FW, h: F.FH };
       this.gl.render(params, this.glView(F, O, S, { T: { x: 0, y: 0, w: S.GW, h: S.GH } }));
       this.lastL = Lc;
+      // Холсты, ушедшие из кэша за этот кадр, освобождаем сразу: ползунок даёт десятки кадров в секунду, сборщик мусора не успевает
+      const live = new Set(this.cache.values()); for (const v of this.levels.values()) live.add(v.c);
+      for (const c of was) if (!live.has(c)) release(c);
       return { S, F, O, base: this.layerBase(S, F, O), params };
     }
     // Матрица (3×3): px исходника → px холста вывода (для слоёв, жестов и выделения)
@@ -275,7 +298,7 @@
 
     // Сброс кэшей кадра (после потери контекста: участки с перспективой могли посчитаться на пустом контексте)
     dropCaches() {
-      this.cache.clear(); this.Lcache = null; this.fxCache.clear(); if (this.regCache) this.regCache.clear(); if (this.heals) this.heals.clear();
+      this.cache.clear(); this.Lcache = this.LcacheO = null; this.fxCache.clear(); if (this.regCache) this.regCache.clear(); if (this.heals) this.heals.clear();
       for (const v of this.levels.values()) if (v.S.full) release(v.c); this.levels.clear();
     }
     // Наибольший холст (площадь и сторона), который понадобится конвейеру для участка rect кадра:
@@ -290,8 +313,11 @@
       }
       return { a, side };
     }
+    // В свёрнутом приложении работа видеочипа пропадает: расчёт, начатый там, сначала ждёт возвращения
+    async awake() { if (root.document && document.hidden) await shown(); }
     // Движок экспорта. Потерянный контекст ждём glWait мс; не вернулся — новый холст и контекст.
     async exportGL() {
+      await this.awake();
       let gl = this.glExport;
       if (gl && !(await gl.ready(this.glWait))) { this.glExport = null; try { gl = this.glExport = new PX.GL.Engine(document.createElement('canvas')); } catch (e) { throw new Error(LOST); } }
       if (!gl) gl = this.glExport = new PX.GL.Engine(document.createElement('canvas'));
@@ -301,13 +327,14 @@
     // Короткая работа на движке экспорта вне export() (ячейки коллажа): fn(gl) → холст, синхронно.
     // Контекст потерян по ходу — ждём и считаем заново; не вернулся — понятная ошибка, а не испорченная картинка.
     async onGL(fn) {
-      for (let att = 0; ; att++) {
-        const gl = await this.exportGL(); let c = null;
+      for (let att = 0; ;) {
+        const gl = await this.exportGL(), v0 = hides; let c = null;
         try { c = fn(gl); } finally { gl.extGlobal = false; gl.gKey = null; }
-        if (!gl.isLost()) return c;
+        await shown(); // приложение сворачивали по ходу — картинка могла выйти пустой
+        if (!gl.isLost() && hides === v0) return c;
         if (c) release(c);
-        if (att >= 2) throw new Error(LOST);
-        this.dropCaches();
+        if (gl.isLost() && ++att > 2) throw new Error(LOST);
+        this.dropCaches(); gl.forget();
       }
     }
 
@@ -318,6 +345,7 @@
     // Потеря WebGL-контекста посреди сохранения: ждём восстановления, загружаем состояние заново и перерисовываем тайл.
     async export(doc, src, analysis, o, onProgress) {
       const fmt = o.format === 'png' ? 'png' : 'jpeg', LIM = o.canvasLimit || CANVAS_LIMIT;
+      let seen = hides; // сколько раз приложение сворачивали к началу: общая копия кадра считается ещё до первой полосы
       const gl = await this.exportGL(); // контекст потерян и не вернулся — не начинаем
       const full = await src.full();
       const worker = U.worker('core/encode.worker.js');
@@ -327,7 +355,7 @@
       worker.onerror = (e) => fail(new Error(e.message || 'Ошибка воркера кодирования'));
       try {
         const S = this.makeS(doc, src, analysis, 1, { full, gl });
-        await this.prepare(S); // удаления (PatchMatch в воркере) — до тайлов
+        this.hold('файл', S); await this.prepare(S); // удаления (PatchMatch в воркере) — до тайлов
         if (root.PXAssets) await root.PXAssets.prepareFull(root.PXAssets.used(doc)); // наложенные фото — в полном размере
         if (root.PXText) await root.PXText.ensure(root.PXText.used(doc)); // шрифты текстов и текстовых кистей
         const F = this.frameAt(doc, S), FW = F.FW, FH = F.FH, long = Math.max(S.info.gw, S.info.gh);
@@ -336,12 +364,12 @@
         // Контекст сменился — всё, что могло считаться через потерянный (перспектива рисуется через GL), считаем заново.
         const sync = async () => {
           for (let att = 0; ; att++) {
-            if (gl.isLost() && !(await gl.ready(this.glWait))) throw new Error(LOST);
+            if (gl.isLost()) { await this.awake(); if (!(await gl.ready(this.glWait))) throw new Error(LOST); } // свёрнутому приложению контекст не вернут
             if (gen === gl.gen) return;
-            if (gen !== null) this.dropCaches();
+            if (gen !== null) { this.dropCaches(); gl.forget(); }
             const g0 = gl.gen;
             Lc = this.globalL(doc, src, analysis, gl); params = this.params(doc, S, Lc, false);
-            gl.setGlobal(Lc.L, params, 'export|' + Lc.key); gl.setCurve(params.curve); gl.setLUT(PXFilters.lut(params.lutId), params.lutId);
+            gl.setGlobal(Lc.L, params, Lc.id); gl.setCurve(params.curve); gl.setLUT(PXFilters.lut(params.lutId), params.lutId);
             if (!gl.isLost() && gl.gen === g0) { gen = g0; return; }
             if (att >= 2) throw new Error(LOST);
             gen = -1;
@@ -374,6 +402,7 @@
           }
           const { x, y, w, h } = O, tc = U.canvas(w, h), tx = tc.getContext('2d', { willReadFrequently: true });
           for (let att = 0; ; att++) {
+            await this.prepare(S); // решения удалений на месте (их мог вытеснить расчёт другого фото): без решения предмет вернулся бы в файл
             await sync();
             // дальше до проверки — синхронно: восстановиться контекст не успеет, потерю покажет isLost()
             tx.clearRect(0, 0, w, h); if (fmt === 'jpeg') { tx.fillStyle = '#fff'; tx.fillRect(0, 0, w, h); }
@@ -393,7 +422,11 @@
         };
         for (let y = 0; y < FH; y += tileH) {
           const h = Math.min(tileH, FH - y), strip = new Uint8ClampedArray(FW * h * 4);
-          for (let x = 0; x < FW; x += tileW) await drawTile({ x, y, w: Math.min(tileW, FW - x), h }, strip, y);
+          for (;;) {
+            for (let x = 0; x < FW; x += tileW) await drawTile({ x, y, w: Math.min(tileW, FW - x), h }, strip, y);
+            await shown(); if (hides === seen) break;
+            seen = hides; gen = -1; // приложение сворачивали: кэши и текстуры — заново, полосу — ещё раз
+          }
           // не больше одной полосы в очереди кодирования — пока воркер кодирует, рендерим следующую
           await Promise.race([inflight, finished]);
           inflight = new Promise((r) => acks.push(r));
@@ -406,7 +439,7 @@
         const blob = await finished;
         return { blob, width: FW, height: FH, format: fmt };
       } finally {
-        full.release(); if (root.PXAssets) root.PXAssets.releaseFull(); for (const [k2, v2] of shapeCache) if (k2.endsWith('true]')) { release(v2.c); shapeCache.delete(k2); } for (const k2 of [...liqCache.keys()]) if (k2.includes(',true,4096]')) liqCache.delete(k2); worker.terminate(); if (this.regCache) this.regCache.clear(); gl.extGlobal = false; gl.gKey = null;
+        this.hold('файл', null); full.release(); if (root.PXAssets) root.PXAssets.releaseFull(); for (const [k2, v2] of shapeCache) if (k2.endsWith('true]')) { release(v2.c); shapeCache.delete(k2); } for (const k2 of [...liqCache.keys()]) if (k2.includes(',true,4096]')) liqCache.delete(k2); worker.terminate(); if (this.regCache) this.regCache.clear(); gl.extGlobal = false; gl.gKey = null;
         for (const v of this.levels.values()) if (v.S.full) release(v.c); this.levels.clear(); this.fxCache.clear();
       }
     }
@@ -614,5 +647,5 @@
     [l._w, l._h] = objSize(l, env); return [l._w, l._h];
   }
 
-  root.PXRender = { Pipeline, OPS, drawLayers, drawLayer, objMatrix, measure, release };
+  root.PXRender = { Pipeline, OPS, drawLayers, drawLayer, objMatrix, measure, release, spoiled };
 })(typeof self !== 'undefined' ? self : globalThis);

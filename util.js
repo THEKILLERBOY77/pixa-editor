@@ -1,5 +1,5 @@
 window.PX = window.PX || {};
-PX.VER = 'pixa-v14'; // версия приложения — та же, что VER в sw.js (меняются вместе, проверяет smoke.spec.js)
+PX.VER = 'pixa-v15'; // версия приложения — та же, что VER в sw.js (меняются вместе, проверяет smoke.spec.js)
 (function () {
   const U = (PX.U = {});
 
@@ -80,6 +80,10 @@ PX.VER = 'pixa-v14'; // версия приложения — та же, что 
       return U.fit(c, max);
     } finally { URL.revokeObjectURL(url); }
   };
+
+  // true — видеочип сейчас не нарисует (приложение свёрнуто, у движка gl сброшена видеопамять): f вызовется позже.
+  // Для миниатюр: они хранятся долго, и пустая картинка осталась бы в кэше
+  U.wait = (f, gl) => { const no = document.hidden || !!(gl && gl.isLost()); if (no) setTimeout(f, 300); return no; };
 
   // roundRect для iOS 15 (появился только в Safari 16)
   if (typeof CanvasRenderingContext2D !== 'undefined' && !CanvasRenderingContext2D.prototype.roundRect) {

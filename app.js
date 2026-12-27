@@ -133,7 +133,7 @@
     if (res && res.area > 0.12) toast('Большая область: заливка может выглядеть неестественно. Лучше удалять по частям.', 5000);
     if (res && res.error) toast('Не удалось удалить: ' + res.error, 5000);
   };
-  pipe.gl.onRestore = () => { pipe.cache.clear(); render(); };
+  pipe.gl.onRestore = () => { pipe.cache.clear(); render(); PX.collage.refresh(true); };
   const view = $('#view'), vctx = view.getContext('2d'), uic = $('#ui'), uctx = uic.getContext('2d'), orig = $('#orig');
   const wrap = $('#wrap'), stage = $('#stage'), panel = $('#panel'), cropEl = $('#crop');
   let TR = null;
@@ -185,28 +185,45 @@
   function afterHistory() { if (E.sel && !D.findLayer(E.doc, E.sel)) E.sel = null; E.drawLayer = null; updHist(); scheduleSave(); needMask(); render(); renderPanel(); batchSync(); }
 
   /* ================= рендер ================= */
-  let rq = 0, rFast = 0, rHold = 0, rMeasure = null, fullT = 0;
+  let rq = 0, rFast = 0, rHold = 0, rMeasure = null, fullT = 0, drawnT = -1e9, thumbT = -1e9; // когда видеочип рисовал превью и миниатюры
+  // Вернулись в приложение. В фоне iOS молча отбрасывает работу видеочипа, и нарисованное около сворачивания могло остаться пустым:
+  // забываем, что загружено в видеопамять, и рисуем это заново.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    for (const g of [pipe.gl, TR, bpipe && bpipe.gl]) if (g) g.forget();
+    if (R.spoiled(thumbT)) redoThumbs();
+    if (E.src && R.spoiled(drawnT)) { dropCaches(); render(); }
+    PX.collage.refresh();
+  });
+  // Миниатюры, которые рисует видеочип: фильтры, шаблоны, лента пакета
+  function redoThumbs() {
+    E.thumbsFor = cellSq = null; galThumbs.clear(); E.thumbCache.dropPhotos();
+    if (E.batch) { for (const it of E.batch.items) it.vkey = null; batchThumbs(); }
+    if (E.tab === 'filters') drawThumbs(); if (E.tab === 'effects') drawEffThumbs(); if (E.tab === 'templates') drawTemplateThumbs();
+    if (!$('#tplscr').classList.contains('hidden')) renderGallery();
+  }
   // o.fast: true — превью в половину прокси, число — свой масштаб прокси; o.hold — через сколько мс тишины полное превью;
-  // o.measure(масштаб, мс) — сколько считался быстрый кадр (ползунки эффектов подбирают по нему масштаб)
+  // o.measure(масштаб, мс) — сколько считался быстрый кадр (ползунки эффектов подбирают по нему масштаб); такой кадр берёт
+  // прежнюю общую копию (stale в core/render.js) — она влияет только на чёткость и дымку и обновится при полном превью
   function render(o = {}) {
     if (o.fast) { const f = o.fast === true ? 0.5 : o.fast; rFast = rFast ? Math.min(rFast, f) : f; rHold = Math.max(rHold, o.hold || 300); }
     if (o.measure) rMeasure = o.measure;
     if (rq) return;
     rq = requestAnimationFrame(() => {
       rq = 0; const fast = rFast, hold = rHold, ms = rMeasure; rFast = rHold = 0; rMeasure = null;
-      const t0 = performance.now(); renderNow(fast); if (ms && fast) ms(fast, performance.now() - t0);
+      const t0 = performance.now(); renderNow(fast, !!ms && !!fast && !E.cmp); if (ms && fast) ms(fast, performance.now() - t0);
       if (fast) { clearTimeout(fullT); fullT = setTimeout(() => renderNow(false), hold); }
     });
   }
   // Сразу полное превью (по отпусканию ползунка): ждущий кадр станет полным, отложенный — не нужен
   function renderFull() { clearTimeout(fullT); if (rq) { rFast = 0; rMeasure = null; } else render(); }
-  function renderNow(fast) {
+  function renderNow(fast, stale) {
     if (!E.src) return;
     try {
       const d = cur(), noCrop = E.tab === 'crop' && E.cropSub !== 'canvas'; // в «Холсте» видно кадр целиком, с холстом
       if (E.split != null && !E.cmp) { pipe.preview(d, E.src, E.an, { fast, noCrop, original: true }); orig.width = pipe.gl.c.width; orig.height = pipe.gl.c.height; orig.getContext('2d').drawImage(pipe.gl.c, 0, 0); }
-      E.P = pipe.preview(d, E.src, E.an, { fast, noCrop, original: E.cmp });
-      compose(); fitStage(); syncCrop(); syncSplit();
+      E.P = pipe.preview(d, E.src, E.an, Object.assign({ fast, noCrop, original: E.cmp }, stale ? { stale } : null));
+      compose(); fitStage(); syncCrop(); syncSplit(); drawnT = performance.now();
     } catch (e) { console.error(e); toast('Ошибка отрисовки: ' + e.message, 5000); }
   }
   function env() { return { sw: E.src.w, sh: E.src.h, long: Math.max(E.src.w, E.src.h), flip: E.P.S.info.flip }; }
@@ -226,7 +243,7 @@
     const eop = E.tab === 'effects' && E.effMaskOn ? effOp() : null, strokes = E.tab === 'erase' ? (E.rmMode === 'brush' ? E.erase : []) : eop && eop.mask ? eop.mask.strokes : [];
     if (strokes.length) {
       uctx.save(); uctx.lineCap = uctx.lineJoin = 'round';
-      const long = Math.max(E.src.w, E.src.h), j = P3.jac(E.P.base, E.src.w / 2, E.src.h / 2), ks = Math.sqrt(Math.abs(j[0] * j[3] - j[1] * j[2]));
+      const long = Math.max(E.src.w, E.src.h), ks = E.tab === 'erase' ? E.P.S.info.sc * E.P.S.sx : M.scale(P3.jac(E.P.base, E.src.w / 2, E.src.h / 2)); // удаление: ровно та ширина, что сотрётся (strokes в core/heal.js)
       for (const s of strokes) {
         // мазки маски эффекта: «стереть эффект» — красным, «только здесь» — салатовым (у старых — по режиму маски)
         uctx.strokeStyle = uctx.fillStyle = E.tab === 'erase' ? 'rgba(255,60,90,.55)' : (s.e != null ? s.e : eop.mask.mode === 'erase') ? 'rgba(255,60,90,.4)' : 'rgba(200,245,61,.4)';
@@ -341,6 +358,9 @@
   const srcNorm = (x, y) => [x / E.src.w, y / E.src.h];
   // Доля длинной стороны кадра → доля длинной стороны исходника (толщины кистей, размер текста)
   function frameRelToSrc(rel) { const info = E.P.S.info; return (rel * Math.max(info.gw, info.gh)) / info.sc / Math.max(E.src.w, E.src.h); }
+  // Точка мазка удаления. Под перспективой запоминаем, во сколько раз крупнее среднего это место сейчас: тогда стирается ровно
+  // закрашенное, а если перспективу потом поменять — мазок меняется вместе с предметом (strokes в core/heal.js).
+  const rmPt = (u, v) => { const i = E.P.S.info; return i.persp ? [u, v, +(P3.stretch(i.F, u * E.src.w, v * E.src.h) / i.sc).toFixed(3)] : [u, v]; };
   function centerSrcNorm() { const info = E.P.S.info; const [x, y] = P3.apply(info.Finv, info.gw / 2, info.gh / 2); return srcNorm(x, y); }
 
   /* ================= вкладки и панели ================= */
@@ -484,8 +504,9 @@
     const [y, mo, da] = m ? [m[1], m[2], m[3]] : [String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')];
     return `'${y.slice(2)} ${mo} ${da}`;
   }
-  // drag — правка ползунком: быстрый кадр в масштабе E.fxScale, полное превью — по отпусканию (effRelease)
-  function effEdit(fn, drag) { setDraft((dd) => { const op = E.effDraft && dd.ops.find((o) => o.id === E.effDraft); if (op) fn(op, dd); }, drag ? { fast: E.fxScale || 0.5, hold: 1500, measure: effMeasure } : { fast: true }); }
+  // drag — правка ползунком: быстрый кадр в масштабе E.fxScale, полное превью — по отпусканию (effRelease) или когда палец
+  // замер: через 0,5 с, а если эффект считается медленно (масштаб пришлось уменьшить) — через 1,5 с
+  function effEdit(fn, drag) { setDraft((dd) => { const op = E.effDraft && dd.ops.find((o) => o.id === E.effDraft); if (op) fn(op, dd); }, drag ? { fast: E.fxScale || 0.5, hold: (E.fxScale || 0.5) < 0.5 ? 1500 : 500, measure: effMeasure } : { fast: true }); }
   // Масштаб превью при перетаскивании подбирается по времени кадра (≈ FX_FRAME мс): тяжёлым эффектам на 12 Мп — до 1/8 прокси
   const FX_FRAME = 120, FX_STEPS = [0.5, 0.35, 0.25, 0.18, 0.125];
   function effMeasure(scale, ms) { const want = scale * Math.sqrt(FX_FRAME / Math.max(1, ms)); E.fxScale = FX_STEPS.find((x) => x <= want) || FX_STEPS[FX_STEPS.length - 1]; }
@@ -900,7 +921,8 @@
     const todo = cvs.filter((cv) => { const c = E.thumbCache.get(E.src.id + '|f|' + cv.dataset.fid); if (c) put(cv, c); return !c; });
     let i = 0;
     const step = () => {
-      if (E.tab !== 'filters') return;
+      if (E.tab !== 'filters' || U.wait(step, TR)) return;
+      thumbT = performance.now();
       for (let n = 0; n < 4; n++) {
         const cv = todo[i++]; if (!cv || !cv.isConnected) return;
         const id = cv.dataset.fid, key = E.src.id + '|f|' + id;
@@ -926,7 +948,7 @@
     const todo = cvs.filter((cv) => { const c = E.thumbCache.get(src.id + '|e|' + cv.dataset.eid); if (c) put(cv, c); return !c; });
     let i = 0;
     const step = () => {
-      if (E.tab !== 'effects' || E.src !== src) return;
+      if (E.tab !== 'effects' || E.src !== src || U.wait(step)) return;
       const cv = todo[i++]; if (!cv || !cv.isConnected) return;
       const id = cv.dataset.eid, key = src.id + '|e|' + id;
       let c = E.thumbCache.get(key);
@@ -1149,7 +1171,7 @@
   function rmReset() { E.erase = []; E.rmWand = []; E.rmPerson = false; E.rmSel = null; E.stampSrc = null; E.stampD = null; E.patch = null; E.cloneId = null; E.mosId = null; E.mosRect = null; }
   async function doErase(op) {
     if (!op) { op = { id: D.uid('E'), type: 'erase', strokes: E.erase }; E.erase = []; }
-    const n = D.clone(E.doc); n.ops.push(op);
+    op.v = 2; const n = D.clone(E.doc); n.ops.push(op); // что меняет v: 2 — в начале core/heal.js
     await task('Удаляю…', async () => { setDoc(n); renderNow(false); await pipe.idle(); renderNow(false); });
   }
   function wandOp() { return { id: D.uid('E'), type: 'erase', strokes: [], wand: E.rmWand.slice(), person: E.rmPerson || undefined }; }
@@ -1169,7 +1191,7 @@
   async function toolOk() {
     if (E.tab === 'erase' && E.erase.length) await doErase();
     if (E.tab === 'erase' && (E.rmWand.length || E.rmPerson)) await doErase(wandOp());
-    if (E.draft) { commit(); if (pipe.pending) await task('Удаляю…', () => pipe.idle()); }
+    if (E.draft) commit();
     if (E.tab === 'cutout' && E.cut && E.cut.area > 0.0005) await cutToLayer();
     setTab(null);
   }
@@ -1210,7 +1232,7 @@
         const m = await PX.ai.personMask(src.proxy);
         an.personMask = m; an.maskFail = false;
         m.toBlob((b) => { an.maskBlob = b; if (E.an === an) scheduleSave(); }, 'image/png');
-        if (E.an === an) { dropCaches(); render(); if (!personFound(m)) toast('Человек на фото не найден', 4000); }
+        if (E.an === an) { pipe.maskCame(); dropCaches(); render(); if (!personFound(m)) toast('Человек на фото не найден', 4000); }
         return m;
       } catch (e) { console.error(e); an.maskFail = true; if (E.an === an) toast('Не удалось загрузить модель: ' + e.message, 5000); return null; }
       finally { an.maskP = null; E.maskBusy = !!(E.an && E.an.maskP); busy(false); if (E.tab === 'bg') renderPanel(); }
@@ -1218,15 +1240,15 @@
     return an.maskP;
   }
   // Сброс кэшей конвейера, когда меняется то, чего нет в их ключах (маска человека)
-  function dropCaches() { pipe.cache.clear(); pipe.levels.clear(); pipe.fxCache.clear(); pipe.Lcache = null; if (pipe.regCache) pipe.regCache.clear(); pipe.gl.gKey = null; }
+  function dropCaches() { pipe.dropCaches(); pipe.gl.forget(); }
   // Есть ли на маске человек (хотя бы ~0,3 % кадра)
   function personFound(m) { const c = U.canvas(48, 48), x = c.getContext('2d'); x.drawImage(m, 0, 0, 48, 48); const d = x.getImageData(0, 0, 48, 48).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 127) n++; return n >= 7; }
   // Нужна ли документу маска человека: «Портрет (боке)» и эффекты с включённым «Человек резкий» (PX.effects.needs),
-  // «Фон» по человеку, фото «в силуэт»
+  // «Фон» по человеку, удаление человека, фото «в силуэт»
   function needsPerson(d) {
     for (const o of d.ops) {
       if (o.enabled === false) continue;
-      if (o.type === 'bg' && !o.mask) return true;
+      if ((o.type === 'bg' && !o.mask) || (o.type === 'erase' && o.person)) return true;
       if (o.type === 'effect' && PX.effects.needs(o) === 'person') return true;
     }
     let r = false; D.walk(d.layers, (l) => { if (l.kind === 'image' && l.clip === 'person' && l.visible !== false) r = true; }); return r;
@@ -1422,7 +1444,8 @@
     const cvs = $$('#tthumbs canvas'); if (!cvs.length) return;
     let i = 0;
     const step = () => {
-      if (E.tab !== 'templates' || !E.src) return;
+      if (E.tab !== 'templates' || !E.src || U.wait(step, pipe.gl)) return;
+      thumbT = performance.now();
       const cv = cvs[i++]; if (!cv) { renderNow(false); return; }
       const key = E.src.id + '|' + cv.dataset.tid + '|' + E.hist.i;
       let c = E.thumbCache.get(key);
@@ -2193,7 +2216,7 @@
       }
       if (E.tab === 'erase') {
         const m = E.rmMode, w = frameRelToSrc(E.eraseSize), id = e.pointerId;
-        if (m === 'brush') { const st = { pts: [[u, v]], w }; if (E.rmNeg) st.neg = true; E.erase.push(st); gm = { mode: 'erase', st, id }; drawUI(); return; }
+        if (m === 'brush') { const st = { pts: [rmPt(u, v)], w }; if (E.rmNeg) st.neg = true; E.erase.push(st); gm = { mode: 'erase', st, id }; drawUI(); return; }
         if (m === 'wand' || m === 'spot') { gm = { mode: 'tap', id, u, v, x: e.clientX, y: e.clientY }; return; }
         if (m === 'stamp') {
           gm = { mode: 'stamp-wait', id, u, v, x: e.clientX, y: e.clientY };
@@ -2315,7 +2338,7 @@
     if (gm.mode === 'pdrag' && e.pointerId === gm.id) {
       const [cx, cy] = toCanvas(e.clientX, e.clientY), [u, v] = srcNorm(...canvasToSrc(cx, cy));
       E.patch.d = [gm.d0[0] + u - gm.u0, gm.d0[1] + v - gm.v0];
-      const op = draftOp('cloneId', () => ({ id: D.uid('C'), type: 'clone', mode: 'patch', poly: E.patch.poly, d: [0, 0] })); op.d = E.patch.d.slice();
+      const op = draftOp('cloneId', () => ({ id: D.uid('C'), type: 'clone', mode: 'patch', v: 2, poly: E.patch.poly, d: [0, 0] })); op.d = E.patch.d.slice();
       render({ fast: true }); return;
     }
     if (gm.mode === 'mrect' && e.pointerId === gm.id) { E.mosRect.b = toCanvas(e.clientX, e.clientY); drawUI(); return; }
@@ -2323,7 +2346,7 @@
     if (gm.mode === 'stroke' || gm.mode === 'erase' || gm.mode === 'emask') {
       if (e.pointerId !== gm.id) return;
       const [cx, cy] = toCanvas(e.clientX, e.clientY), [sx, sy] = canvasToSrc(cx, cy);
-      gm.st.pts.push(srcNorm(sx, sy));
+      gm.st.pts.push(gm.mode === 'erase' ? rmPt(...srcNorm(sx, sy)) : srcNorm(sx, sy));
       if (gm.mode === 'stroke') compose(); else drawUI();
       return;
     }
@@ -2366,7 +2389,7 @@
     if (!ptrs.has(e.pointerId)) return;
     ptrs.delete(e.pointerId);
     if (gm && gm.mode === 'rtstroke' && e.pointerId === gm.id) { gm = null; commit(); renderPanel(); return; }
-    if (gm && gm.mode === 'rtspot' && e.pointerId === gm.id) { const g = gm; gm = null; if (Math.hypot(e.clientX - g.x, e.clientY - g.y) <= 12) doErase({ id: D.uid('E'), type: 'erase', strokes: [{ pts: [[g.u, g.v]], w: frameRelToSrc(E.rtBrush.size) }] }).then(renderPanel); return; }
+    if (gm && gm.mode === 'rtspot' && e.pointerId === gm.id) { const g = gm; gm = null; if (Math.hypot(e.clientX - g.x, e.clientY - g.y) <= 12) doErase({ id: D.uid('E'), type: 'erase', strokes: [{ pts: [rmPt(g.u, g.v)], w: frameRelToSrc(E.rtBrush.size) }] }).then(renderPanel); return; }
     if (E.tab === 'retouch' && E.rtDown && ptrs.size === 0 && E.rtSeg !== 'brush') { const t = E.rtDown; E.rtDown = null; if (Math.hypot(e.clientX - t.x, e.clientY - t.y) < 10) rtPick(t.u, t.v); }
     if (gm && (gm.mode === 'stroke') && e.pointerId === gm.id) { gm = null; commit(); return; }
     if (gm && gm.mode === 'none') { gm = null; return; }
@@ -2378,7 +2401,7 @@
     if (gm && gm.mode === 'tap' && e.pointerId === gm.id) {
       const g = gm; gm = null; if (Math.hypot(e.clientX - g.x, e.clientY - g.y) > 12) return;
       if (E.rmMode === 'wand') { E.rmWand.push({ u: g.u, v: g.v, tol: E.rmTol }); updSelection(); renderPanel(); return; }
-      doErase({ id: D.uid('E'), type: 'erase', strokes: [{ pts: [[g.u, g.v]], w: frameRelToSrc(E.eraseSize) }] }).then(renderPanel); return;
+      doErase({ id: D.uid('E'), type: 'erase', strokes: [{ pts: [rmPt(g.u, g.v)], w: frameRelToSrc(E.eraseSize) }] }).then(renderPanel); return;
     }
     if (gm && gm.mode === 'stamp-wait' && e.pointerId === gm.id) { clearTimeout(gm.timer); gm = null; return; }
     if (gm && (gm.mode === 'cstroke' || gm.mode === 'liq' || gm.mode === 'pdrag') && e.pointerId === gm.id) { gm = null; render(); renderPanel(); return; }
@@ -2800,8 +2823,9 @@
     for (const t of list) { const im = $(`[data-tgimg="${t.id}"]`); if (im) im.src = thumbURL(t.thumb); }
     const cvs = $$('#tg-grid canvas[data-tgcv]'); let i = 0;
     const step = () => {
-      if ($('#tplscr').classList.contains('hidden')) return;
+      if ($('#tplscr').classList.contains('hidden') || U.wait(step, pipe.gl)) return;
       const cv = cvs[i++]; if (!cv) return;
+      thumbT = performance.now();
       const id = cv.dataset.tgcv; let c = galThumbs.get(id);
       if (!c) { const t = PXTemplates.get(id); if (t) { try { c = galleryThumb(t.rec); galThumbs.set(id, c); } catch (e) { console.error(e); } } }
       if (c) { cv.width = c.width; cv.height = c.height; cv.getContext('2d').drawImage(c, 0, 0); }
@@ -2849,7 +2873,7 @@
   PX.collage.gradeRegion = (src, color, full, k, Rk) => queued(() => pipe.onGL((gl) => {
     const d = cellDoc(color), an = { faces: [] }, S = pipe.makeS(d, src, an, k, { full, gl }), F = pipe.frameAt(d, S), Lc = pipe.globalL(d, src, an, gl), p = pipe.params(d, S, Lc, false);
     const long = Math.max(S.info.gw, S.info.gh), TS = 1024, out = U.canvas(Rk.w, Rk.h), ox = out.getContext('2d');
-    gl.setGlobal(Lc.L, p, 'cell|' + Lc.key); gl.setCurve(p.curve); gl.setLUT(PXFilters.lut(p.lutId), p.lutId);
+    gl.setGlobal(Lc.L, p, Lc.id); gl.setCurve(p.curve); gl.setLUT(PXFilters.lut(p.lutId), p.lutId);
     for (let y = Rk.y; y < Rk.y + Rk.h; y += TS) for (let x = Rk.x; x < Rk.x + Rk.w; x += TS) {
       const O = { x, y, w: Math.min(TS, Rk.x + Rk.w - x), h: Math.min(TS, Rk.y + Rk.h - y) }, T = PXGeom.R.clamp(PX.GL.Engine.srcRect(p, O, S.GW, S.GH, S.sx, long), S.GW, S.GH);
       const cpu = pipe.stage(T, 0, S); gl.setImage(cpu); gl.render(p, pipe.glView(F, O, S, { T })); cpu.width = 0;
@@ -2873,6 +2897,7 @@
     TR.setLUT(PXFilters.lut(id), id); TR.render(PX.GL.colorParams({ adj: {}, filter: { id, k: 1 } }));
     const c = U.canvas(136, 136); c.getContext('2d').drawImage(TR.c, 0, 0); return c;
   };
+  PX.collage.filterGl = { isLost: () => !!TR && TR.isLost() };
   PX.collage.busy = busy;
   PX.toast = toast;
   async function openCollage(fs) {
@@ -2926,8 +2951,9 @@
       const mini = (it) => it.ms || (it.ms = Object.assign(Object.create(PXSource.prototype), { id: 'bt:' + it.sid, w: it.w, h: it.h, proxy: it.thumb, ps: it.thumb.width / it.w, exif: {}, m: [1, 0, 0, 1, 0, 0] }));
       const todo = B.items.map((it, i) => { if (!it.thumb) return null; const d = batchDoc(it, mini(it)), rec = recipeFromDoc(d), key = JSON.stringify([d.geo, rec]); return { it, i, d, rec, key }; }).filter((x) => x && x.it.vkey !== x.key);
       const step = () => {
-        if (E.batch !== B) return;
+        if (E.batch !== B || U.wait(step, bpipe && bpipe.gl)) return;
         const x = todo.shift(); if (!x) return;
+        thumbT = performance.now();
         const { it, i, rec, key } = x; it.vkey = key;
         if (key === blank) it.view = null;
         else {

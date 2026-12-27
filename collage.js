@@ -55,15 +55,22 @@
 
   /* ===== цвет ячейки через движок редактора (PX.collage.grade / gradeRegion задаёт app.js) ===== */
   // it.src — исходник (PXSource): файл + EXIF-поворот, прокси = уменьшенная копия it.prev; it.w×it.h — размер оригинала
+  let glT = -1e9; // когда видеочип рисовал ячейку или миниатюру
   const used = (col) => !!col && ((col.filter && col.filter.id !== 'none') || Object.values(col.adj || {}).some(Boolean));
   function graded(it) {
     if (!used(it.color) || !PX.collage.grade) return it.prev;
     const key = JSON.stringify(it.color); // кэш последнего результата
     if (it.gk && it.gk[0] === key) return it.gk[1];
     if (it.gk) it.gk[1].width = 0;
-    const g = PX.collage.grade(it.src, it.color);
+    const g = PX.collage.grade(it.src, it.color); glT = performance.now();
     it.gk = [key, g];
     return g;
+  }
+  // Нарисованное видеочипом у самого сворачивания приложения или без видеопамяти (all) могло остаться пустым — заново
+  function refresh(all) {
+    if (!C.items.length || $('#collage').classList.contains('hidden') || !(all || PXRender.spoiled(glT))) return;
+    for (const it of C.items) { if (it.gk) it.gk[1].width = 0; it.gk = it.fsq = it.fth = null; }
+    panel(); redrawNow();
   }
   // освободить картинки фото (iPhone выгружает вкладку при перерасходе памяти)
   function release(it) {
@@ -211,7 +218,8 @@
     if (!it.fsq) { const p = it.prev, m = Math.min(p.width, p.height); it.fsq = U.canvas(136, 136); const x = it.fsq.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(p, (p.width - m) / 2, (p.height - m) / 2, m, m, 0, 0, 136, 136); it.fth = new Map(); }
     let i = 0;
     const step = () => {
-      if (run !== thumbRun || !it.fsq) return;
+      if (run !== thumbRun || !it.fsq || U.wait(step, PX.collage.filterGl)) return;
+      glT = performance.now();
       for (let k = 0; k < 4; k++) {
         const cv = cvs[i++]; if (!cv || !cv.isConnected) return;
         const id = cv.dataset.cfid; let c = it.fth.get(id);
@@ -418,7 +426,7 @@
   }
 
   PX.collage = {
-    _layoutsFor: layoutsFor, MAXN, RATIOS, SIZES, state: C, redrawNow, fit, close,
+    _layoutsFor: layoutsFor, MAXN, RATIOS, SIZES, state: C, redrawNow, refresh, fit, close,
     draw: (cv, max) => draw(cv, max, false), // как на экране (по уменьшенным копиям)
     render: (max, onProgress) => render(max || C.size, onProgress), // для сохранения: из исходников в полном разрешении
     async open(files, onDone) {
