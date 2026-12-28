@@ -1,4 +1,4 @@
-const VER = 'pixa-v15'; // вместе с PX.VER в util.js
+const VER = 'pixa-v16'; // вместе с PX.VER в util.js
 const SHELL = ['./', 'index.html', 'style.css', 'util.js', 'gl.js', 'beauty.js', 'effects.js', 'ai.js', 'collage.js', 'app.js', 'content/filters.js', 'content/templates.js', 'core/geom.js', 'core/exif.js', 'core/doc.js', 'core/db.js', 'core/source.js', 'core/fxgl.js', 'core/render.js', 'core/heal.js', 'core/layers.js', 'core/text.js', 'core/retouch.js', 'core/brushes.js', 'content/textstyles.js', 'vendor/fonts/fonts.json', 'core/vision.js', 'core/vision.worker.js', 'core/inpaint.worker.js', 'core/png-stream.js', 'core/encode.worker.js', 'vendor/jpeg-stream/jpeg-stream.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 // нейросети MediaPipe (~23 МБ) — в репозитории; кэшируются при установке, вариант без SIMD — по требованию
 const MPC = 'pixa-mp-0.10.14'; // отдельный кэш: не перекачивается при каждом обновлении приложения

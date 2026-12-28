@@ -54,6 +54,13 @@ button.ghost{background:var(--bg3);border-radius:14px;padding:12px}
   background-size:16px 16px;background-position:0 0,0 8px,8px -8px,-8px 0;background-color:#1a1a1e}
 #wrap canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 #ui{pointer-events:none}
+/* круг кисти, подпись «Размер · Сила» и лупа */
+#ring,#ringt,#loupe{position:absolute;left:0;top:0;pointer-events:none;opacity:0;transition:opacity .16s;z-index:2}
+#ring.on,#ringt.on,#loupe.on{opacity:1}
+#ringt{padding:5px 11px;border-radius:14px;background:rgba(20,20,24,.86);color:#fff;font-size:13px;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
+#loupe{left:12px;top:10px;width:116px;height:116px;border-radius:50%;box-shadow:0 0 0 2px #fff,0 3px 14px #000a;z-index:4}
+#loupe.rt{left:auto;right:12px}
+@media (hover:hover) and (pointer:fine){#stage.brush #wrap{cursor:crosshair}}
 #split{position:absolute;top:0;bottom:0;width:0;border-left:2px solid #fff;box-shadow:0 0 6px #000;touch-action:none}
 #split i{position:absolute;top:50%;left:-16px;width:32px;height:32px;margin-top:-16px;border-radius:16px;background:#fff;box-shadow:0 1px 6px #0008}
 #split i::before{content:"⇆";position:absolute;inset:0;display:grid;place-items:center;color:#000;font-style:normal;font-size:16px}
@@ -112,6 +119,10 @@ textarea#txt{width:100%;background:var(--bg3);border:1px solid var(--line);color
 #sheet{position:fixed;left:0;right:0;bottom:0;z-index:41;background:var(--bg2);border-radius:22px 22px 0 0;padding:14px 16px calc(var(--safe-b) + 14px);max-height:86vh;overflow-y:auto;max-width:560px;margin:0 auto}
 #sheet h3{margin:2px 0 12px;font-size:17px}
 #sheet img{width:100%;max-height:38vh;object-fit:contain;border-radius:10px;background:#000;-webkit-user-select:auto;-webkit-touch-callout:default}
+/* готовое фото: обычно на листе сам файл, и долгое касание сохраняет его целиком; уменьшенная копия (.mini) — без меню, чтобы не сохранить её вместо файла */
+#sheet img.mini{-webkit-touch-callout:none;-webkit-user-select:none;pointer-events:none}
+#sv-state{margin:10px 0;font-size:15px}
+#sv-state.ok{color:var(--ac)}
 .seg{display:flex;background:var(--bg3);border-radius:12px;padding:3px;gap:3px;margin:6px 0 12px}
 .seg button{flex:1;height:44px;border-radius:9px;font-size:14px;color:var(--tx2);white-space:nowrap}
 .seg button.on{background:var(--bg4);color:var(--tx);font-weight:600}
@@ -185,7 +196,11 @@ input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#
 #tbar{flex:none;display:flex;align-items:center;height:52px;padding:0 6px;background:var(--bg2);border-top:1px solid var(--line)}
 #tbar button{width:56px;height:48px;display:grid;place-items:center;color:var(--tx)}
 #tbar #t-ok{color:var(--ac)}
-#tbar b{flex:1;text-align:center;font-size:16px}
+#tbar b{flex:1;text-align:center;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* «Вернуть» — всегда на одном месте, рядом с ✓ */
+#tbar .tback{width:auto;height:44px;padding:0 13px;margin-right:4px;border:4px solid transparent;border-radius:22px;background:var(--bg3) padding-box;display:flex;align-items:center;gap:6px;font-size:13px}
+#tbar .tback[hidden]{display:none}
+#tbar .tback.on{color:var(--ac);box-shadow:inset 0 0 0 1.5px var(--ac)}
 .safe-b{flex:none;height:var(--safe-b);background:var(--bg2)}
 .segs{display:flex;gap:2px;overflow-x:auto;padding:0 10px 2px;scrollbar-width:none}
 .segs::-webkit-scrollbar{display:none}
@@ -210,6 +225,14 @@ input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#
 .prm.pa i{background:none;box-shadow:inset 0 0 0 1.5px var(--bg4)}
 .psep{flex:none;width:1px;margin:8px 2px 30px;background:var(--bg4)}
 .sl.big span{min-width:84px}
+/* «Размер» и «Сила» кисти — оба на виду, без вкладок */
+/* Пластика: панель ниже — фото крупнее; место под подсказку всегда две строки, чтобы фото не прыгало */
+#editor[data-tab="reshape"] #panel{height:auto;max-height:calc(var(--ph) - 52px)}
+.two2{min-height:32px;margin-bottom:0}
+.prm:disabled{opacity:.35}
+.two .sl{height:38px;margin:0;color:var(--tx)}
+.two .sl span{min-width:58px;max-width:104px}
+.two .sl b{color:var(--ac)}
 /* несколько ползунков: вкладки-названия со значениями и один большой ползунок */
 .sgt{display:flex;gap:2px;overflow-x:auto;margin:0 -14px;padding:0 10px;scrollbar-width:none}
 .sgt::-webkit-scrollbar{display:none}
@@ -295,6 +318,7 @@ input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#
   .fab{padding:0 10px}
   .qrow{gap:2px;padding:2px 6px}
   .chip{padding:0 11px}
+  #tbar b{font-size:15px}
 }
 /* самые низкие экраны: ряды плотнее, чтобы ползунок помещался, а фото оставалось крупным */
 @media (max-height:600px) and (orientation:portrait){
@@ -310,6 +334,7 @@ input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#
   .tx canvas{width:44px;height:44px}
   #panel.more{-webkit-mask-image:linear-gradient(#000 calc(100% - 12px),transparent);mask-image:linear-gradient(#000 calc(100% - 12px),transparent)}
 }
+@media (orientation:landscape) and (max-height:340px){.scroll,#panel > .head{padding-top:0;padding-bottom:0}}
 /* телефон боком: панель справа от фото, фото не сжимается в полоску */
 @media (orientation:landscape) and (max-height:540px){
   #editor{display:grid;grid-template-columns:minmax(0,1fr) min(380px,48vw);grid-template-rows:auto auto minmax(0,1fr) auto auto;padding:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)}
@@ -317,6 +342,8 @@ input.hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,#f00,#
   #stage{grid-column:1;grid-row:3/6}
   #panel,#panel.home{grid-column:2;grid-row:3;height:auto;min-height:0;border-left:1px solid var(--line)}
   #tbar{grid-column:2;grid-row:4;border-left:1px solid var(--line)}
+  #tbar b{font-size:15px}
+  #panel .two{position:sticky;bottom:0;z-index:1;background:var(--bg2)}
   #editor > .safe-b{grid-column:2;grid-row:5}
   #editor:not(.hidden) ~ #toast{bottom:calc(var(--safe-b) + 16px);left:calc((100vw - min(380px,48vw)) / 2)}
 }

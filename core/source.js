@@ -5,6 +5,8 @@
   const PROXY_MAX = 2560;
   let loaded = 0;
   let autoOrient = null; // применяет ли браузер EXIF-ориентацию при декодировании
+  // Файл есть, а байты больше не отдаются: iPhone убрал временную копию выбранного фото. Это не «файл повреждён»
+  const gone = () => Object.assign(new Error('Исходный файл больше не читается — выберите это фото ещё раз'), { name: 'SourceGone' });
 
   async function decode(blob) {
     if (typeof createImageBitmap === 'function') {
@@ -12,7 +14,10 @@
     }
     const url = URL.createObjectURL(blob);
     try { const img = new Image(); img.src = url; await img.decode(); return img; }
-    catch (e) { console.warn(e); throw new Error('Не удалось открыть файл: это не фото или файл повреждён'); }
+    catch (e) {
+      console.warn(e); try { await blob.slice(0, 1).arrayBuffer(); } catch (e2) { throw gone(); }
+      throw new Error('Не удалось открыть файл: это не фото или файл повреждён');
+    }
     finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
   }
   // Есть ли в картинке прозрачные точки (просмотр полосами, до первой найденной)
@@ -46,11 +51,17 @@
   }
 
   class Source {
+    // Своя копия выбранного файла. File из галереи iPhone — ссылка на временный файл: система удаляет его, когда захочет,
+    // и сохранение, которое декодирует исходник заново, падало бы. Байты в памяти никуда не денутся
+    static async own(file) {
+      if (!(file instanceof File)) return file;
+      try { return new Blob([await file.arrayBuffer()], { type: file.type }); } catch (e) { console.warn(e); throw gone(); }
+    }
     // Загружает файл/Blob. Возвращает готовый исходник с прокси.
     static async load(blob, opts = {}) {
       const s = new Source(); s.id = 'src' + ++loaded; // ключ всех кэшей конвейера: у двух фото он не должен совпасть (пакет)
       s.blob = blob; s.type = blob.type || 'image/jpeg';
-      const head = await blob.slice(0, 256 * 1024).arrayBuffer();
+      const head = await blob.slice(0, 256 * 1024).arrayBuffer().catch((e) => { console.warn(e); throw gone(); });
       const ex = root.PXExif.parse(head);
       s.exif = ex.tags; s.fileOrientation = ex.orientation;
       let auto = await probeAutoOrient();
@@ -81,8 +92,16 @@
       return s;
     }
     // Полное разрешение для экспорта. Обязательно вызвать .release() у результата.
+    // Фото уже открывали, значит оно не повреждено: не раскрылось — пробуем ещё раз, с байтами из «Проектов», если они там есть
+    // (again задаёт редактор). Снова нет — либо байты больше не отдают (SourceGone), либо не хватило памяти
     async full() {
-      const im = await decode(this.blob);
+      let im;
+      try { im = await decode(this.blob); }
+      catch (e) {
+        const b = this.again && (await this.again().catch((e2) => console.warn(e2)));
+        try { im = await decode(b || this.blob); if (b) this.blob = b; }
+        catch (e2) { throw e.name === 'SourceGone' ? e : new Error('не хватило памяти, чтобы раскрыть фото в полном размере. Закройте другие приложения и повторите'); }
+      }
       return { img: im, m: this.m, release: () => close(im) };
     }
     // Рисует исходник в ctx через матрицу M (px ориентированного исходника → px холста).

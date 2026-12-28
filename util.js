@@ -1,5 +1,5 @@
 window.PX = window.PX || {};
-PX.VER = 'pixa-v15'; // версия приложения — та же, что VER в sw.js (меняются вместе, проверяет smoke.spec.js)
+PX.VER = 'pixa-v16'; // версия приложения — та же, что VER в sw.js (меняются вместе, проверяет smoke.spec.js)
 (function () {
   const U = (PX.U = {});
 

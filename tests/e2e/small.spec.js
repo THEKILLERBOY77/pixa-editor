@@ -30,5 +30,5 @@ for (const [w, h] of [[320, 568], [375, 553]]) test(`экран ${w}×${h}: по
   await page.waitForFunction(() => window.PXApp);
   await openPhoto(page, files[0]); // ✓ в «Быстрой правке» — и видна сетка инструментов
   const grid = await page.evaluate(() => { const p = document.querySelector('#panel').getBoundingClientRect(), t = [...document.querySelectorAll('#panel .tl[data-tab]')]; return { n: t.length, out: t.filter((b) => { const r = b.getBoundingClientRect(); return r.top < p.top - 1 || r.bottom > Math.min(p.bottom, innerHeight) + 1 || r.left < 0 || r.right > innerWidth; }).map((b) => b.dataset.tab) }; });
-  expect(grid).toEqual({ n: 15, out: [] });
+  expect(grid).toEqual({ n: 16, out: [] });
 });

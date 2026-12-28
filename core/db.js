@@ -12,7 +12,7 @@
   const TEST = typeof location !== 'undefined' && /[?&]test\b/.test(location.search || '');
   const drop = (name) => new Promise((res) => { const q = indexedDB.deleteDatabase(name); q.onsuccess = q.onerror = q.onblocked = () => res(); });
   const VER = 4, PARTS = ['meta', 'projects', 'sources', 'assets'];
-  const META = ['id', 'name', 'created', 'modified', 'w', 'h', 'thumb'], DOC = ['id', 'hist', 'faces', 'facesDone', 'poses', 'posesDone', 'mask'];
+  const META = ['id', 'name', 'created', 'modified', 'w', 'h', 'thumb'], DOC = ['id', 'hist', 'draft', 'faces', 'facesDone', 'poses', 'posesDone', 'mask'];
   const pick = (o, keys) => { const r = {}; for (const k of keys) if (o[k] !== undefined) r[k] = o[k]; return r; };
   // Запись проекта целиком (уже упакованная) → части. keep — id картинок, которые должны остаться (null — не трогать).
   function split(p) {
@@ -42,7 +42,7 @@
     function open() {
       if (dbp) return dbp;
       const first = clean ? drop(NAME) : Promise.resolve(); clean = false;
-      dbp = first.then(() => new Promise((res, rej) => {
+      const me = (dbp = first.then(() => new Promise((res, rej) => {
         const r = indexedDB.open(NAME, VER);
         r.onupgradeneeded = (ev) => {
           const db = r.result, has = (s) => db.objectStoreNames.contains(s);
@@ -66,26 +66,37 @@
             };
           }
         };
-        r.onsuccess = () => { const db = r.result; db.onversionchange = () => { db.close(); dbp = null; }; res(db); };
+        // onclose — iOS сама закрыла базу (приложение было в фоне): следующий запрос откроет её заново
+        r.onsuccess = () => { const db = r.result; db.onversionchange = () => { db.close(); dbp = null; }; db.onclose = () => forget(me); res(db); };
         r.onerror = () => { dbp = null; rej(r.error); };
         r.onblocked = () => console.warn('IndexedDB: обновление базы ждёт, пока закроются другие вкладки Pixa');
-      }));
+      })));
       return dbp;
     }
+    // Забыть соединение p (если его ещё не сменило новое)
+    function forget(p) { if (dbp === p) dbp = null; p.then((db) => db.close(), () => {}); }
     // Запросы к одному или нескольким хранилищам в одной транзакции. fn(store | {имя: store}, set) — set(v) задаёт результат;
-    // если fn вернула запрос, результат — его result.
-    const tx = async (names, mode, fn) => {
-      const db = await open();
-      return new Promise((res, rej) => {
-        const list = [].concat(names), t = db.transaction(list, mode), st = {};
-        for (const s of list) st[s] = t.objectStore(s);
-        let out; const r = fn(Array.isArray(names) ? st : st[names], (v) => { out = v; });
-        if (r && 'onsuccess' in r) r.onsuccess = () => { out = r.result; };
-        t.oncomplete = () => res(out);
-        t.onerror = () => rej(t.error || new Error('Ошибка записи в память браузера'));
-        t.onabort = () => rej(t.error || new Error('Запись в память браузера прервана'));
-      });
+    // если fn вернула запрос, результат — его result. Соединение потеряно — открываем базу заново и повторяем один раз
+    // (все наши записи — «положить» и «удалить», повтор ничего не портит); не помогло — ошибка DbLost.
+    const tx = async (names, mode, fn, again) => {
+      const p = open();
+      try { return await run(await p, names, mode, fn); }
+      catch (e) {
+        if (!e || !['InvalidStateError', 'UnknownError', 'AbortError'].includes(e.name)) throw e;
+        forget(p); if (again) throw Object.assign(new Error('Потеряна связь с памятью браузера'), { name: 'DbLost', cause: e });
+        console.warn('IndexedDB: открываю базу заново', e); return tx(names, mode, fn, true);
+      }
     };
+    const run = (db, names, mode, fn) => new Promise((res, rej) => {
+      const list = [].concat(names), t = db.transaction(list, mode), st = {};
+      for (const s of list) st[s] = t.objectStore(s);
+      let out; const r = fn(Array.isArray(names) ? st : st[names], (v) => { out = v; });
+      if (r && 'onsuccess' in r) r.onsuccess = () => { out = r.result; };
+      t.oncomplete = () => res(out);
+      // причина — у самого запроса (t.error появится только в onabort); AbortError у запроса — следствие, причину скажет onabort
+      t.onerror = (e) => { const er = e.target && e.target.error; if (!er || er.name !== 'AbortError') rej(er || new Error('Ошибка записи в память браузера')); };
+      t.onabort = () => rej(t.error || Object.assign(new Error('Запись в память браузера прервана'), { name: 'AbortError' }));
+    });
     // удалить картинки проекта pid, кроме keep (null — все)
     const dropAssets = (A, pid, keep) => {
       A.index('pid').openKeyCursor(IDBKeyRange.only(pid)).onsuccess = (e) => {

@@ -31,8 +31,52 @@
   // Запас операции по краю: число (одинаково по осям) или [по x, по y] → [mx, my] в целых px
   const mxy = (m) => (Array.isArray(m) ? [Math.ceil(m[0] || 0), Math.ceil(m[1] || 0)] : [Math.ceil(m || 0), Math.ceil(m || 0)]);
 
+  // ===== Кисть «Вернуть» =====
+  // Покрытие мазками: холст w×h, непрозрачность — насколько вернуть (null — здесь мазков нет). map — px исходника → px холста, k — масштаб.
+  // Мазок: {pts, w — ширина в долях длинной стороны, k — сила, neg — здесь снова рисовали инструментом}. Мягкий край — шесть вложенных линий.
+  function strokeMask(list, src, map, k, w, h) {
+    let c = null, t = null; const long = Math.max(src.w, src.h);
+    for (const s of list) {
+      const pts = s.pts.map(([u, v]) => map(u * src.w, v * src.h)), W = s.w * long * k; let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+      for (const [x, y] of pts) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      x0 = Math.max(0, Math.floor(x0 - W / 2) - 1); y0 = Math.max(0, Math.floor(y0 - W / 2) - 1); const bw = Math.min(w, Math.ceil(x1 + W / 2) + 1) - x0, bh = Math.min(h, Math.ceil(y1 + W / 2) + 1) - y0;
+      if (bw <= 0 || bh <= 0 || (s.neg && !c)) continue;
+      c = c || U.canvas(w, h); t = t || U.canvas(w, h); const x = c.getContext('2d'), tx = t.getContext('2d');
+      tx.clearRect(x0, y0, bw, bh); tx.lineCap = tx.lineJoin = 'round'; tx.globalCompositeOperation = 'lighter'; tx.strokeStyle = tx.fillStyle = 'rgba(255,255,255,0.17)';
+      for (const f of [1, 0.92, 0.84, 0.76, 0.68, 0.6]) {
+        tx.beginPath(); if (pts.length === 1) { tx.arc(pts[0][0], pts[0][1], (W * f) / 2, 0, 7); tx.fill(); continue; }
+        tx.lineWidth = W * f; tx.moveTo(pts[0][0], pts[0][1]); for (const p of pts) tx.lineTo(p[0], p[1]); tx.stroke();
+      }
+      x.globalAlpha = s.k == null ? 1 : s.k; x.globalCompositeOperation = s.neg ? 'destination-out' : 'source-over'; x.drawImage(t, x0, y0, bw, bh, x0, y0, bw, bh);
+    }
+    if (t) release(t); return c;
+  }
+  // out = out·(1 − m) + b·m — точно, без потери прозрачности; холст b портится
+  function blendBack(out, b, m) {
+    const x = out.getContext('2d'), y = b.getContext('2d'), put = (q, op, im) => { q.setTransform(1, 0, 0, 1, 0, 0); q.globalAlpha = 1; q.globalCompositeOperation = op; q.drawImage(im, 0, 0); };
+    put(x, 'destination-out', m); put(y, 'destination-in', m); put(x, 'lighter', b); x.globalCompositeOperation = y.globalCompositeOperation = 'source-over';
+  }
+  // Какие шаги под собой убирает возврат: skip — 'all' или список видов (spot — точечные удаления из «Ретуши»)
+  // quick — авто-ретушь «Быстрой правки», tpl — эффекты шаблона: у них свои инструменты
+  const SKIP = { mosaic: (o) => o.tool === 'mosaic', effect: (o) => o.type === 'effect' && !o.tool, tpl: (o) => o.type === 'effect' && !!o.tpl, spot: (o) => o.by === 'retouch', erase: (o) => o.type === 'erase' && o.by !== 'retouch', quick: (o) => o.type === 'retouch' && !!o.quick, retouch: (o) => o.type === 'retouch' && !o.quick };
+  const skips = (op, o) => op.skip === 'all' || op.skip.some((t) => (SKIP[t] ? SKIP[t](o) : o.type === t));
+  // Цвет без того, что возвращает кисть: f — без фильтра, a — без настроек, q — без «Быстрой правки», t — без шаблона
+  const LESS = { f: (c) => Object.assign({}, c, { filter: null }), a: (c) => ({ adj: {}, filter: c.filter, quick: c.quick, tpl: c.tpl }), q: (c) => Object.assign({}, c, { quick: null }), t: (c) => root.PXDoc.noTpl(c) };
+  const seen = (c) => JSON.stringify(Object.keys(c).sort().map((k) => { const v = c[k]; return !v || ['back', 'tpl', 'autoBase'].includes(k) || (k === 'filter' && v.id === 'none') || (typeof v === 'object' && !Object.keys(v).length) ? 0 : k === 'adj' ? Object.keys(v).filter((a) => v[a]).sort().map((a) => [a, v[a]]) : [k, v]; }).filter((v) => v && v.length));
+  const colorHas = (c, k) => seen(LESS[k](c)) !== seen(c); // есть ли что возвращать
+
   // ===== Растровые операции =====
   const OPS = {
+    // Там, где провели кистью «Вернуть», — картинка без шагов skip, которые стоят ниже; всё, что добавят позже, ляжет и сюда
+    back: {
+      margin: () => 0,
+      apply(c, op, rc, P, S) {
+        if (!S.ops.slice(0, rc.kIndex - 1).some((o) => skips(op, o))) return c; // убирать нечего
+        const m = strokeMask(op.strokes, S.src, rc.map, rc.k, rc.rect.w, rc.rect.h); if (!m) return c;
+        const A = P.altS(S, rc.kIndex), b0 = P.stage(rc.rect, A.ops.length, A), b = A.cache ? U.clone(b0) : b0, out = U.clone(c);
+        blendBack(out, b, m); release(b); release(m); return out;
+      },
+    },
     // Эффекты — рецепты движка effects.js; доступ к остальному кадру даёт effectCtx
     effect: {
       margin: (op, rc) => PX.effects.margin(op, rc.eo),
@@ -95,9 +139,14 @@
       const GW = Math.max(1, Math.round(info.gw * s)), GH = Math.max(1, Math.round(info.gh * s));
       const sx = GW / info.gw, sy = GH / info.gh;
       const ops = opts.original ? [] : doc.ops.filter((o) => o.enabled !== false);
-      const base = `${src.id}|${JSON.stringify(doc.geo)}|${opts.noCrop ? 1 : 0}|${GW}x${GH}${opts.full ? 'F' : ''}`; // F — из полного кадра, а не из копии для экрана: масштаб может совпасть, резкость — нет
+      const base = `${src.id}|${JSON.stringify(doc.geo)}|${opts.noCrop ? 1 : 0}|${GW}x${GH}${opts.full ? 'F' : ''}${doc.aside ? 'A' : ''}`; // F — из полного кадра, а не из копии для экрана: масштаб может совпасть, резкость — нет
       const opsKeys = [base]; for (let i = 0; i < ops.length; i++) opsKeys.push(opsKeys[i] + '|' + JSON.stringify(ops[i]));
       return { doc, src, analysis, info, s, GW, GH, sx, sy, ops, opsKeys, full: opts.full || null, cache: !!opts.cache, gl: opts.gl || this.gl, noCrop: opts.noCrop };
+    }
+    // Те же правки до шага k, но без тех, что убирает возврат op = S.ops[k − 1]. Удаления в них — с теми же решениями, что у самого кадра (aside)
+    altS(S, k) {
+      const m = S.alts || (S.alts = []), op = S.ops[k - 1];
+      return m[k] || (m[k] = this.makeS(Object.assign({}, S.doc, { ops: S.ops.slice(0, k - 1).filter((o) => !skips(op, o)), aside: true }), S.src, S.analysis, S.s, { full: S.full, gl: S.gl, cache: S.cache, noCrop: S.noCrop }));
     }
     // F участка: px исходника → px участка (3×3)
     Fr(rect, S) { return P3.mul(P3.fromA(M.chain(M.T(-rect.x, -rect.y), M.S(S.sx, S.sy))), S.info.F); }
@@ -140,6 +189,7 @@
     }
 
     stage(rect, k, S) {
+      if (S.live && k && k === S.ops.length && OPS[S.ops[k - 1].type].live) return OPS[S.ops[k - 1].type].live(this, S.ops[k - 1], k, S); // верхний шаг рисуют пальцем
       const key = S.cache ? `${S.opsKeys[k]}|${G.R.key(rect)}` : null;
       if (key && this.cache.has(key)) { const v = this.cache.get(key); this.cache.delete(key); this.cache.set(key, v); return v; }
       if (!key && k > 0) { const b = this.readyAt(rect, k, S); if (b) { const c = U.canvas(b.w, b.h); U.ctx(c).putImageData(new ImageData(b.d, b.w, b.h), 0, 0); return c; } }
@@ -153,6 +203,9 @@
         else if (def.run) { // удаления, штампы и заплатки подряд — на одном холсте, от ближайшего готового шага
           let j = k - 1; while (j > 0 && (OPS[S.ops[j - 1].type] || {}).run && !this.readyAt(rect, j, S)) j--;
           out = def.run(this, rect, j, k, S);
+        } else if (def.from) { // пластика: каждый участок берётся со своего места — нужна ровно эта часть кадра
+          const inR = rect.w === S.GW && rect.h === S.GH ? rect : def.from(op, rect, S), input = this.stage(inR, k - 1, S);
+          out = def.draw(input, op, inR, rect, S); if (!S.cache) release(input);
         } else {
           const [mx, my] = mxy(def.margin(op, this.rc(rect, S)));
           const inR = G.R.clamp(G.R.expand(rect, mx, my), S.GW, S.GH);
@@ -277,28 +330,42 @@
       if (this.gl.gen !== this.glGen) { if (this.glGen != null) this.dropCaches(); this.glGen = this.gl.gen; }
       // fast: true — половина прокси; число — свой масштаб (ползунки эффектов, мельче половины — без пересчёта общей копии)
       const f = opts.fast === true ? 0.5 : opts.fast || 1, s = src.ps * f, was = [...this.cache.values()];
-      const S = this.makeS(doc, src, analysis, s, { cache: true, noCrop: opts.noCrop, original: opts.original }); this.ask(S);
+      const S = this.makeS(doc, src, analysis, s, { cache: true, noCrop: opts.noCrop, original: opts.original }); this.ask(S); S.live = opts.live;
       const F = this.frameAt(doc, S, { noFrame: opts.noCrop });
-      const Lc = this.globalL(doc, src, analysis, this.gl, Object.assign({ stale: f < 0.5 && !opts.original }, opts));
+      const Lc = this.globalL(doc, src, analysis, this.gl, Object.assign({ stale: (f < 0.5 || opts.live) && !opts.original }, opts));
       const params = this.params(doc, S, Lc, opts.original);
       const cpu = this.stage({ x: 0, y: 0, w: S.GW, h: S.GH }, S.ops.length, S);
       this.gl.setGlobal(Lc.L, params, Lc.id);
       this.gl.setCurve(params.curve); this.gl.setLUT(PXFilters.lut(params.lutId), params.lutId);
       this.gl.setImage(cpu);
-      const O = { x: 0, y: 0, w: F.FW, h: F.FH };
-      this.gl.render(params, this.glView(F, O, S, { T: { x: 0, y: 0, w: S.GW, h: S.GH } }));
+      const O = { x: 0, y: 0, w: F.FW, h: F.FH }, view = this.glView(F, O, S, { T: { x: 0, y: 0, w: S.GW, h: S.GH } });
+      if (this.lastOut) { release(this.lastOut); this.lastOut = null; }
+      const out = this.lastOut = opts.original ? null : this.colorBack(doc, S, F, O, Lc, this.gl, view); if (!out) this.gl.render(params, view);
       this.lastL = Lc;
       // Холсты, ушедшие из кэша за этот кадр, освобождаем сразу: ползунок даёт десятки кадров в секунду, сборщик мусора не успевает
       const live = new Set(this.cache.values()); for (const v of this.levels.values()) live.add(v.c);
       for (const c of was) if (!live.has(c)) release(c);
-      return { S, F, O, base: this.layerBase(S, F, O), params };
+      return { S, F, O, base: this.layerBase(S, F, O), params, out };
+    }
+    // Готовая картинка последнего превью (с возвратами по цвету)
+    get out() { return this.lastOut || this.gl.c; }
+    // «Вернуть» для цвета: color.back.f — где вернули фильтр, .a — настройки, .q — «Быструю правку», .t — шаблон. Участок O считается ещё раз без них и смешивается по маске.
+    // Возвращает холст или null (мазков здесь нет — рисуйте как обычно). Полная картинка считается последней: движок остаётся с её параметрами.
+    colorBack(doc, S, F, O, Lc, gl, view) {
+      const c = doc.color, b = c.back; if (!b) return null;
+      const base = this.layerBase(S, F, O), k = M.scale(P3.jac(base, S.src.w / 2, S.src.h / 2)), G = [];
+      for (const n of ['a', 'q', 't', 'f']) if (b[n] && b[n].length && colorHas(c, n)) { const key = JSON.stringify(b[n]), g = G.find((x) => x.key === key); if (g) g.on.push(n); else G.push({ key, on: [n], m: strokeMask(b[n], S.src, (x, y) => P3.apply(base, x, y), k, O.w, O.h) }); }
+      const L = G.filter((g) => g.m); if (!L.length) return null;
+      const shot = (color) => { const p = this.params({ color }, S, Lc, false); gl.setGlobal(Lc.L, p, Lc.id); gl.setCurve(p.curve); gl.setLUT(PXFilters.lut(p.lutId), p.lutId); gl.render(p, view); return U.clone(gl.c); };
+      const build = (q, i) => { if (i === L.length) return shot(q); const w = build(L[i].on.reduce((x, n) => LESS[n](x), q), i + 1), out = build(q, i + 1); blendBack(out, w, L[i].m); release(w); return out; };
+      const out = build(c, 0); for (const g of L) release(g.m); return out;
     }
     // Матрица (3×3): px исходника → px холста вывода (для слоёв, жестов и выделения)
     layerBase(S, F, O) { return P3.mul(P3.fromA(M.chain(M.T(F.I.x - O.x, F.I.y - O.y), M.S(S.sx, S.sy))), S.info.F); }
 
     // Сброс кэшей кадра (после потери контекста: участки с перспективой могли посчитаться на пустом контексте)
     dropCaches() {
-      this.cache.clear(); this.Lcache = this.LcacheO = null; this.fxCache.clear(); if (this.regCache) this.regCache.clear(); if (this.heals) this.heals.clear();
+      this.cache.clear(); this.Lcache = this.LcacheO = this.liqLive = null; this.fxCache.clear(); if (this.regCache) this.regCache.clear(); if (this.heals) this.heals.clear();
       for (const v of this.levels.values()) if (v.S.full) release(v.c); this.levels.clear();
     }
     // Наибольший холст (площадь и сторона), который понадобится конвейеру для участка rect кадра:
@@ -307,8 +374,10 @@
       let r = rect, a = r.w * r.h, side = Math.max(r.w, r.h);
       for (let k = S.ops.length; k >= 1; k--) {
         const op = S.ops[k - 1], def = OPS[op.type]; if (!def) continue;
-        const [mx, my] = mxy(def.margin(op, this.rc(r, S)));
-        r = G.R.clamp(G.R.expand(r, mx, my), S.GW, S.GH); a = Math.max(a, r.w * r.h); side = Math.max(side, r.w, r.h);
+        if (def.from) r = def.from(op, r, S);
+        else { const [mx, my] = mxy(def.margin(op, this.rc(r, S))); r = G.R.clamp(G.R.expand(r, mx, my), S.GW, S.GH); }
+        a = Math.max(a, r.w * r.h); side = Math.max(side, r.w, r.h);
+        if (op.type === 'back') { const A = this.altS(S, k), n = this.need(r, A); a = Math.max(a, n.a); side = Math.max(side, n.side); }
         if (def.pull && def.pull(op)) break; // такой эффект сам берёт нужные пиксели (regionAt)
       }
       return { a, side };
@@ -343,28 +412,48 @@
     // Тайлы подбираются так, чтобы ни один холст конвейера не превысил лимит Safari (canvasLimit — меньший лимит для тестов);
     // участок, которому лимита не хватает (большой сдвиг у эффектов, дисторсия у края), делится пополам.
     // Потеря WebGL-контекста посреди сохранения: ждём восстановления, загружаем состояние заново и перерисовываем тайл.
+    // o.stop — отмена: обещание, которое только отклоняется. Любое ожидание (память видеочипа, сеть, воркер, возвращение
+    // в приложение) идёт через till() и обрывается сразу: зависший экспорт не держит очередь следующих.
     async export(doc, src, analysis, o, onProgress) {
       const fmt = o.format === 'png' ? 'png' : 'jpeg', LIM = o.canvasLimit || CANVAS_LIMIT;
       let seen = hides; // сколько раз приложение сворачивали к началу: общая копия кадра считается ещё до первой полосы
-      const gl = await this.exportGL(); // контекст потерян и не вернулся — не начинаем
-      const full = await src.full();
+      let off = false, pics = null; const stop = o.stop || new Promise(() => {}), till = (p) => Promise.race([p, stop]); stop.catch(() => { off = true; });
+      const gl = await till(this.exportGL()); // контекст потерян и не вернулся — не начинаем
+      const opening = src.full(), full = await till(opening).catch((e) => { opening.then((f) => f.release(), () => {}); throw e; });
+      this.exporting = true;
       const worker = U.worker('core/encode.worker.js');
-      let done, fail; const finished = new Promise((r, j) => { done = r; fail = j; });
+      let done, fail; const finished = new Promise((r, j) => { done = r; fail = j; }); finished.catch(() => {});
       const acks = []; let inflight = Promise.resolve();
       worker.onmessage = (e) => { const m = e.data; if (m.cmd === 'done') done(m.blob); else if (m.cmd === 'error') fail(new Error(m.message)); else if (m.cmd === 'ack' && acks.length) acks.shift()(); };
       worker.onerror = (e) => fail(new Error(e.message || 'Ошибка воркера кодирования'));
       try {
         const S = this.makeS(doc, src, analysis, 1, { full, gl });
-        this.hold('файл', S); await this.prepare(S); // удаления (PatchMatch в воркере) — до тайлов
-        if (root.PXAssets) await root.PXAssets.prepareFull(root.PXAssets.used(doc)); // наложенные фото — в полном размере
-        if (root.PXText) await root.PXText.ensure(root.PXText.used(doc)); // шрифты текстов и текстовых кистей
+        // Удаления (PatchMatch в воркере). Сбой расчёта хранится как пустое решение, и стёртое молча вернулось бы в файл:
+        // такое считаем ещё раз, снова не вышло — ошибка вместо файла
+        const failed = () => { const n = S.ops.length, u = this.under(S, n), at = (q, m) => q.ops.slice(0, m).map((op, i) => op.type === 'erase' && this.solved(q, i + 1) && this.removalFor(op, i + 1, q)).filter((r) => r && r.error); return at(S, n).concat(u ? at(this.whole(S).S, u) : []); };
+        const healed = async () => {
+          for (let again = false; ; again = true) {
+            await till(this.prepare(S, S.ops.length, () => !off));
+            const bad = failed(); if (!bad.length) return;
+            if (again) throw new Error(`не получилось рассчитать удаление объекта (${bad[0].error}). Повторите или отмените это удаление кнопкой ↶`);
+            const keys = [...this.solves].filter(([, j]) => bad.includes(j.res)).map(([key]) => key); // и удаления выше: они посчитаны по картинке с этим предметом
+            for (const key of [...this.solves.keys()]) if (keys.some((q) => key.startsWith(q))) this.solves.delete(key);
+          }
+        };
+        if (onProgress && S.ops.some((op, i) => op.type === 'erase' && !this.solved(S, i + 1))) onProgress(0, 'Досчитываю удаления…');
+        this.hold('файл', S); await healed(); // до тайлов
+        if (root.PXAssets) { // наложенные фото — в полном размере
+          pics = root.PXAssets.prepareFull(root.PXAssets.used(doc)).catch((e) => { console.warn(e); throw new Error('добавленное фото не прочиталось — уберите этот слой и добавьте фото ещё раз'); });
+          await till(pics);
+        }
+        if (root.PXText) await till(root.PXText.ensure(root.PXText.used(doc))); // шрифты текстов и текстовых кистей
         const F = this.frameAt(doc, S), FW = F.FW, FH = F.FH, long = Math.max(S.info.gw, S.info.gh);
         let Lc = null, params = null, gen = null;
         // Перед тайлом: контекст на месте (иначе ждём восстановления), карты кадра, LUT и кривая загружены в этот контекст.
         // Контекст сменился — всё, что могло считаться через потерянный (перспектива рисуется через GL), считаем заново.
         const sync = async () => {
           for (let att = 0; ; att++) {
-            if (gl.isLost()) { await this.awake(); if (!(await gl.ready(this.glWait))) throw new Error(LOST); } // свёрнутому приложению контекст не вернут
+            if (gl.isLost()) { await till(this.awake()); if (!(await till(gl.ready(this.glWait)))) throw new Error(LOST); } // свёрнутому приложению контекст не вернут
             if (gen === gl.gen) return;
             if (gen !== null) { this.dropCaches(); gl.forget(); }
             const g0 = gl.gen;
@@ -381,7 +470,9 @@
         const plan = (O) => {
           const Ir = G.R.clamp({ x: O.x - F.I.x, y: O.y - F.I.y, w: O.w, h: O.h }, S.GW, S.GH);
           if (Ir.w <= 0 || Ir.h <= 0) return { T: null, ok: true };
-          const T = G.R.clamp(PX.GL.Engine.srcRect(params, Ir, S.GW, S.GH, 1, long), S.GW, S.GH);
+          let T = PX.GL.Engine.srcRect(params, Ir, S.GW, S.GH, 1, long);
+          if (doc.color.back) { const q = PX.GL.Engine.srcRect({}, Ir, S.GW, S.GH, 1, long), x = Math.min(T.x, q.x), y = Math.min(T.y, q.y); T = { x, y, w: Math.max(T.x + T.w, q.x + q.w) - x, h: Math.max(T.y + T.h, q.y + q.h) - y }; } // без настроек нет и дисторсии
+          T = G.R.clamp(T, S.GW, S.GH);
           if (T.w > maxT || T.h > maxT || T.w * T.h > TEX_AREA) return { T, ok: false };
           const n = this.need(T, S); return { T, ok: n.a <= LIM && n.side <= SIDE_LIMIT };
         };
@@ -402,14 +493,14 @@
           }
           const { x, y, w, h } = O, tc = U.canvas(w, h), tx = tc.getContext('2d', { willReadFrequently: true });
           for (let att = 0; ; att++) {
-            await this.prepare(S); // решения удалений на месте (их мог вытеснить расчёт другого фото): без решения предмет вернулся бы в файл
+            await healed(); // решения удалений на месте (их мог вытеснить расчёт другого фото): без решения предмет вернулся бы в файл
             await sync();
             // дальше до проверки — синхронно: восстановиться контекст не успеет, потерю покажет isLost()
             tx.clearRect(0, 0, w, h); if (fmt === 'jpeg') { tx.fillStyle = '#fff'; tx.fillRect(0, 0, w, h); }
             const T = pl.T || { x: 0, y: 0, w: 1, h: 1 }, cpu = pl.T ? this.stage(T, S.ops.length, S) : one;
             gl.setImage(cpu);
-            gl.render(params, this.glView(F, O, S, { T, hd: o.hd ? 0.6 : 0 }));
-            tx.drawImage(gl.c, 0, 0);
+            const view = this.glView(F, O, S, { T, hd: o.hd ? 0.6 : 0 }), mixed = this.colorBack(doc, S, F, O, Lc, gl, view); if (!mixed) gl.render(params, view);
+            tx.drawImage(mixed || gl.c, 0, 0); if (mixed) release(mixed);
             if (cpu !== one) release(cpu);
             if (!gl.isLost()) break;
             if (att >= 2) throw new Error(LOST);
@@ -420,26 +511,29 @@
           for (let r = 0; r < h; r++) strip.set(d.subarray(r * w * 4, (r + 1) * w * 4), ((y - y0 + r) * FW + x) * 4);
           release(tc);
         };
+        if (onProgress) onProgress(0);
         for (let y = 0; y < FH; y += tileH) {
           const h = Math.min(tileH, FH - y), strip = new Uint8ClampedArray(FW * h * 4);
           for (;;) {
             for (let x = 0; x < FW; x += tileW) await drawTile({ x, y, w: Math.min(tileW, FW - x), h }, strip, y);
-            await shown(); if (hides === seen) break;
+            await till(shown()); if (hides === seen) break;
             seen = hides; gen = -1; // приложение сворачивали: кэши и текстуры — заново, полосу — ещё раз
           }
           // не больше одной полосы в очереди кодирования — пока воркер кодирует, рендерим следующую
-          await Promise.race([inflight, finished]);
+          await till(Promise.race([inflight, finished]));
           inflight = new Promise((r) => acks.push(r));
           worker.postMessage({ cmd: 'rows', rgba: strip.buffer, n: h }, [strip.buffer]);
           if (onProgress) onProgress(Math.min(0.99, (y + h) / FH));
           await new Promise((r) => setTimeout(r, 0));
         }
-        await Promise.race([inflight, finished]);
+        await till(Promise.race([inflight, finished]));
         worker.postMessage({ cmd: 'end' });
-        const blob = await finished;
+        const blob = await till(finished);
         return { blob, width: FW, height: FH, format: fmt };
       } finally {
-        this.hold('файл', null); full.release(); if (root.PXAssets) root.PXAssets.releaseFull(); for (const [k2, v2] of shapeCache) if (k2.endsWith('true]')) { release(v2.c); shapeCache.delete(k2); } for (const k2 of [...liqCache.keys()]) if (k2.includes(',true,4096]')) liqCache.delete(k2); worker.terminate(); if (this.regCache) this.regCache.clear(); gl.extGlobal = false; gl.gKey = null;
+        this.exporting = false; const free = () => { if (root.PXAssets && !this.exporting) root.PXAssets.releaseFull(); }; free();
+        if (off && pics) pics.then(free, free); // отменили, пока фото слоёв ещё декодировались: придут — отпустим и их
+        this.hold('файл', null); full.release(); for (const [k2, v2] of shapeCache) if (k2.endsWith('true]')) { release(v2.c); shapeCache.delete(k2); } for (const k2 of [...liqCache.keys()]) if (k2.includes(',true,4096]')) liqCache.delete(k2); worker.terminate(); if (this.regCache) this.regCache.clear(); gl.extGlobal = false; gl.gKey = null;
         for (const v of this.levels.values()) if (v.S.full) release(v.c); this.levels.clear(); this.fxCache.clear();
       }
     }
@@ -464,6 +558,8 @@
   }
   function drawLayer(ctx, l, base, env, sel) {
     if (!l.visible) return;
+    // «Вернуть» по слою (l.back — мазки в координатах фото): под ними остаётся то, что было до этого слоя
+    const cv = ctx.canvas, bk = l.back && l.back.length ? strokeMask(l.back, env.src, (x, y) => P3.apply(base, x, y), M.scale(P3.jac(base, env.sw / 2, env.sh / 2)), cv.width, cv.height) : null, was = bk && U.clone(cv);
     ctx.save();
     ctx.globalAlpha *= l.opacity == null ? 1 : l.opacity;
     ctx.globalCompositeOperation = l.blend && l.blend !== 'vivid-light' ? l.blend : 'source-over';
@@ -486,7 +582,7 @@
     } else if (l.kind === 'text' || l.kind === 'sticker') {
       root.PXText.draw(ctx, l, objMatrix(base, l, env), env);
     } else if (l.kind === 'image' || l.kind === 'cut' || l.kind === 'shape') drawObj(ctx, l, base, env);
-    ctx.restore();
+    ctx.restore(); if (bk) { ctx.save(); blendBack(cv, was, bk); ctx.restore(); release(was); release(bk); }
   }
   // Размер объекта (px исходника при scale = 1)
   function objSize(l, env) {
@@ -543,7 +639,7 @@
     const liq = (l.kind === 'image' || l.kind === 'cut') && l.liq && l.liq.strokes && l.liq.strokes.length;
     if (liq) { // пластика слоя: картинка слоя деформируется своим полем и кладётся в локальный прямоугольник
       const bmp = liqBitmap(l, w, h, env);
-      if (bmp) { x.setTransform(...M.chain(m, M.S(l.flipX ? -1 : 1, l.flipY ? -1 : 1))); x.drawImage(bmp, -w / 2, -h / 2, w, h); }
+      if (bmp) { x.setTransform(...M.chain(m, M.S(l.flipX ? -1 : 1, l.flipY ? -1 : 1))); x.drawImage(bmp.c, bmp.x - w / 2, bmp.y - h / 2, bmp.w, bmp.h); }
     } else if (l.kind === 'image') {
       const im = root.PXAssets && root.PXAssets.img(l.asset, !!env.full);
       if (im) { x.setTransform(...M.chain(m, M.S(l.flipX ? -1 : 1, l.flipY ? -1 : 1))); x.drawImage(im, -w / 2, -h / 2, w, h); }
@@ -559,8 +655,8 @@
     } else drawShape(x, l, m, w, h, env);
     x.restore();
     if (strokes) { // маска-кисть слоя: штрихи в долях размера слоя (−0.5..0.5), w — доля ширины
-      const q = U.canvas(T.width, T.height), qx = q.getContext('2d');
-      qx.setTransform(...m); qx.fillStyle = '#fff'; qx.fillRect(-w / 2 - 1, -h / 2 - 1, w + 2, h + 2);
+      const q = U.canvas(T.width, T.height), qx = q.getContext('2d'), e = liq ? Math.max(w, h) : 1; // пластика могла вытянуть картинку за её рамку
+      qx.setTransform(...m); qx.fillStyle = '#fff'; qx.fillRect(-w / 2 - e, -h / 2 - e, w + 2 * e, h + 2 * e);
       qx.lineCap = qx.lineJoin = 'round';
       for (const st of strokes) {
         qx.globalCompositeOperation = st.neg ? 'destination-out' : 'source-over'; qx.strokeStyle = qx.fillStyle = '#fff'; qx.lineWidth = st.w * w;
@@ -579,12 +675,14 @@
     ctx.restore(); release(T);
   }
   // Картинка слоя с пластикой (кэш по штрихам). Для вырезки — кусок исходника по её рамке, с маской.
-  const liqCache = new Map();
+  const liqCache = new Map(); let liqPic = null; // liqPic — та же картинка без деформации: под пальцем она не меняется
   function liqBitmap(l, w, h, env) {
-    const full = !!env.full, lim = full ? 4096 : env.fast ? 1024 : 2048;
+    const full = !!env.full, lim = full ? 4096 : env.fast ? 800 : 2048;
     const need = full ? Math.min(8192, Math.max(lim, Math.ceil(Math.max(w, h) * (l.scale || 1)))) : lim, area = (W, H) => Math.min(1, need / Math.max(W, H), Math.sqrt(16e6 / (W * H))); // экспорт — в размере слоя в кадре
     const key = JSON.stringify([l.id, l.asset, l.mask, l.cx, l.cy, l.bw, l.bh, l.shift, l.feather, l.liq, need, full, lim]);
     const hit = liqCache.get(key); if (hit) return hit;
+    const pk = env.fast ? JSON.stringify([l.id, l.asset, l.mask, l.cx, l.cy, l.bw, l.bh, l.shift, l.feather, need, w, h]) : '';
+    if (env.fast && liqPic && liqPic.key === pk) return root.PXHeal.warpLive(liqPic.pic, root.PXHeal.liqFieldLayer(l, w, h), w, h);
     let pic;
     if (l.kind === 'image') { pic = root.PXAssets && root.PXAssets.img(l.asset, full); if (!pic) return null; }
     else {
@@ -598,7 +696,8 @@
     }
     const pw = pic.naturalWidth || pic.width, ph = pic.naturalHeight || pic.height, kk = area(pw, ph);
     if (kk < 1 || !pic.getContext) { const c2 = U.canvas(Math.max(1, Math.round(pw * kk)), Math.max(1, Math.round(ph * kk))); const c2x = c2.getContext('2d'); c2x.imageSmoothingQuality = 'high'; c2x.drawImage(pic, 0, 0, c2.width, c2.height); pic = c2; }
-    const F = root.PXHeal.liqFieldLayer(l, w, h), out = F.max ? root.PXHeal.warpImage(pic, F, w, h) : pic;
+    if (env.fast) { liqPic = { key: pk, pic }; return root.PXHeal.warpLive(pic, root.PXHeal.liqFieldLayer(l, w, h), w, h); }
+    const F = root.PXHeal.liqFieldLayer(l, w, h), out = F.max ? root.PXHeal.warpImage(pic, F, w, h) : { c: pic, x: 0, y: 0, w, h };
     liqCache.set(key, out); if (liqCache.size > (full ? 2 : 6)) liqCache.delete(liqCache.keys().next().value);
     return out;
   }
@@ -647,5 +746,5 @@
     [l._w, l._h] = objSize(l, env); return [l._w, l._h];
   }
 
-  root.PXRender = { Pipeline, OPS, drawLayers, drawLayer, objMatrix, measure, release, spoiled };
+  root.PXRender = { dropLive: () => { liqPic = null; root.PXHeal.dropLive(); }, Pipeline, OPS, skips, colorHas, drawLayers, drawLayer, objMatrix, measure, release, spoiled };
 })(typeof self !== 'undefined' ? self : globalThis);

@@ -583,8 +583,8 @@
     maskCame() { if (this.solves) for (const [key, j] of [...this.solves]) if (j.who) { if (!j.done) j.redo = true; else if (key[0] !== '~') { this.solves.delete(key); this.solves.set('~' + key, j); } } },
     // Удаление k готово: забыть всё, что посчитано без него; шаги ниже него остаются
     stale(S, k) {
-      const t = tailOf(S, k), gone = [];
-      for (const m of [this.cache, this.regCache, this.heals, this.levels]) if (m) for (const [key, v] of [...m]) if (key.includes(t)) { m.delete(key); if (m === this.cache) gone.push(v); else if (m === this.levels) gone.push(v.c); }
+      const t = tailOf(S, k), gone = []; // …и то, что считалось в стороне (aside: возврат без части шагов, целое фото)
+      for (const m of [this.cache, this.regCache, this.heals, this.levels]) if (m) for (const [key, v] of [...m]) if (key.includes(t) || /x\d+F?A\|/.test(key)) { m.delete(key); if (m === this.cache) gone.push(v); else if (m === this.levels) gone.push(v.c); }
       // незаконченное удаление отдаёт холст шага под ним — такой ещё нужен
       const live = new Set(this.cache.values()); for (const v of this.levels.values()) live.add(v.c);
       for (const c of gone) if (!live.has(c)) release(c);
@@ -735,89 +735,166 @@
   });
 
   /* ===================== пластика ===================== */
+  // Поле сдвигов на сетке ≤ 512: точка кадра p показывает то, что было в p + (dx, dy). Штрихи по порядку «проводят» его.
+  // Штрихи с v: 2 (версия 16): сила — доля движения пальца (100 — предмет идёт ровно за пальцем), кисть с плоской серединой,
+  // «Вернуть» возвращает за один проход, «Защита» не даёт ничего менять. Штрихи без v считаются как раньше.
   const LQ = 512;
-  let lq = null; // последнее поле всего фото (дорисовываем при продолжении штриха, а не считаем заново)
-  const lqLayer = new Map(); // поля слоёв: id слоя → поле
-  // Поле для сетки gw×gh: продолжает prev, если штрихи лишь дополнены, иначе — новое
-  function fieldFor(prev, base, list, gw, gh) {
+  // Последние поля: дорисовываем при продолжении штриха, а не считаем заново. Слои — отдельно
+  const lq = new Map(), lqLayer = new Map();
+  const field = (map, base, list, gw, gh, size, marks) => { const F = fieldFor(map.get(base), base, list, gw, gh, marks); map.delete(base); for (const q of map.values()) if (q.marks.length > 2) q.marks.splice(0, q.marks.length - 2); map.set(base, F); cacheTrim(map, () => true, size); return F; }; // снимки для ↶ — у того поля, которым заняты
+  const all = (F) => { F.dirty = { i0: 0, i1: F.nx - 1, j0: 0, j1: F.ny - 1 }; F.scan = true; return F; };
+  // Поле для сетки gw×gh: продолжает prev, если штрихи лишь дополнены; если последние отменены — берёт поле, запомненное перед ними
+  function fieldFor(prev, base, list, gw, gh, keep) {
     const cell = Math.max(gw, gh) / LQ, nx = Math.ceil(gw / cell) + 1, ny = Math.ceil(gh / cell) + 1;
-    let ok = prev && prev.base === base && list.length >= prev.done.length;
-    if (ok) for (let i = 0; i < prev.done.length; i++) {
-      const s = list[i], d = prev.done[i];
-      if (s.tool !== d.tool || s.r !== d.r || s.k !== d.k || s.pts.length < d.n || (i < prev.done.length - 1 && s.pts.length !== d.n)) { ok = false; break; }
-      const p = s.pts[d.n - 1]; if (p[0] !== d.last[0] || p[1] !== d.last[1]) { ok = false; break; }
+    if (prev) {
+      const D = prev.done, eq = (p, q) => p[0] === q[0] && p[1] === q[1];
+      const like = (s, q, part) => s && s.tool === q.tool && s.r === q.r && s.k === q.k && s.v === q.v && (part ? s.pts.length >= q.n : s.pts.length === q.n) && (!q.n || (eq(s.pts[0], q.first) && eq(s.pts[q.n - 1], q.last)));
+      let n = 0; while (n < D.length && like(list[n], D[n], false)) n++;
+      if (n === D.length || (n === D.length - 1 && like(list[n], D[n], true))) return prev; // последний штрих мог стать длиннее
+      const m = prev.marks.filter((q) => q.n <= n).pop();
+      if (m) { prev.dx.set(m.dx); prev.dy.set(m.dy); prev.mask = m.mask && m.mask.slice(); D.length = m.n; prev.marks = prev.marks.filter((q) => q.n < m.n); return all(prev); }
     }
-    return ok ? prev : { base, cell, nx, ny, dx: new Float32Array(nx * ny), dy: new Float32Array(nx * ny), done: [], max: 0 };
+    return all({ base, cell, nx, ny, dx: new Float32Array(nx * ny), dy: new Float32Array(nx * ny), mask: null, done: [], marks: [], keep, max: 0, box: null });
   }
+  // Плоская середина до доли h радиуса, дальше плавный спад к краю
+  const flat = (t, h) => { if (t <= h) return 1; const u = (t - h) / (1 - h); return 1 - u * u * (3 - 2 * u); };
+  const CORE = { warp: 0.2, push: 0.8, restore: 0.62, freeze: 0.78, thaw: 0.78 };
+  // Сила 0…1 → доля движения (Сдвиг) или скорость (Раздуть, Сжать, Вихрь): у слабых значений — тонкая подстройка
+  const rate = (k) => 0.02 + 0.98 * Math.pow(k, 1.4);
   // Штампы инструментов по штрихам. map(точка) → px сетки, rpx(штрих) → радиус в px сетки.
   function runStrokes(F, list, map, rpx) {
-    const { cell, nx, ny } = F;
+    const { cell, nx, ny } = F, S2 = [0, 0];
     const sample = (x, y) => {
       const gx = Math.min(nx - 1.001, Math.max(0, x / cell)), gy = Math.min(ny - 1.001, Math.max(0, y / cell)), x0 = gx | 0, y0 = gy | 0, fx = gx - x0, fy = gy - y0, i = y0 * nx + x0;
-      return [(F.dx[i] * (1 - fx) + F.dx[i + 1] * fx) * (1 - fy) + (F.dx[i + nx] * (1 - fx) + F.dx[i + nx + 1] * fx) * fy,
-        (F.dy[i] * (1 - fx) + F.dy[i + 1] * fx) * (1 - fy) + (F.dy[i + nx] * (1 - fx) + F.dy[i + nx + 1] * fx) * fy];
+      S2[0] = (F.dx[i] * (1 - fx) + F.dx[i + 1] * fx) * (1 - fy) + (F.dx[i + nx] * (1 - fx) + F.dx[i + nx + 1] * fx) * fy;
+      S2[1] = (F.dy[i] * (1 - fx) + F.dy[i + 1] * fx) * (1 - fy) + (F.dy[i + nx] * (1 - fx) + F.dy[i + nx + 1] * fx) * fy; return S2;
     };
-    function stamp(tool, cx, cy, r, k, ddx, ddy) {
+    // узлы под кистью; заодно запоминаем, какая часть поля изменилась (F.dirty)
+    const span = (cx, cy, r) => {
       const i0 = Math.max(0, Math.floor((cx - r) / cell)), i1 = Math.min(nx - 1, Math.ceil((cx + r) / cell)), j0 = Math.max(0, Math.floor((cy - r) / cell)), j1 = Math.min(ny - 1, Math.ceil((cy + r) / cell));
-      const upd = [];
+      if (i1 >= i0 && j1 >= j0) { const q = F.dirty; F.dirty = q ? { i0: Math.min(q.i0, i0), i1: Math.max(q.i1, i1), j0: Math.min(q.j0, j0), j1: Math.max(q.j1, j1) } : { i0, i1, j0, j1 }; F.scan = true; }
+      return [i0, i1, j0, j1];
+    };
+    let ux = new Float32Array(4096), uy = new Float32Array(4096), un = new Int32Array(4096);
+    const shift = (tool, cx, cy, r, amt, ddx, ddy, v2) => {
+      const [i0, i1, j0, j1] = span(cx, cy, r), cap = Math.max(0, i1 - i0 + 1) * Math.max(0, j1 - j0 + 1), M = F.mask, h = CORE[tool]; let c = 0;
+      if (cap > un.length) { ux = new Float32Array(cap); uy = new Float32Array(cap); un = new Int32Array(cap); }
       for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
         const px = i * cell, py = j * cell, t = Math.hypot(px - cx, py - cy) / r; if (t >= 1) continue;
-        const f = (1 - t * t) ** 2, n = j * nx + i; let qx, qy;
-        if (tool === 'restore') { upd.push(n, F.dx[n] * (1 - f * 0.35 * k), F.dy[n] * (1 - f * 0.35 * k)); continue; }
-        if (tool === 'warp') { const s = f * (0.35 + 0.65 * k); qx = px - ddx * s; qy = py - ddy * s; }
-        else if (tool === 'bloat' || tool === 'pinch') { const a = f * 0.07 * k * (tool === 'bloat' ? 1 : -1); qx = cx + (px - cx) * (1 - a); qy = cy + (py - cy) * (1 - a); }
-        else { const th = f * 0.12 * k * (tool === 'twirlR' ? 1 : -1), co = Math.cos(th), si = Math.sin(th); qx = cx + (px - cx) * co - (py - cy) * si; qy = cy + (px - cx) * si + (py - cy) * co; }
-        const [sx, sy] = sample(qx, qy); upd.push(n, qx + sx - px, qy + sy - py);
+        const n = j * nx + i; let f = v2 && h != null ? flat(t, h) : (1 - t * t) ** 2, qx, qy; if (M) f *= 1 - M[n]; if (f <= 0) continue;
+        if (tool === 'warp' || tool === 'push') { const s = f * amt; qx = px - ddx * s; qy = py - ddy * s; }
+        else if (tool === 'bloat' || tool === 'pinch') { const a = f * amt * (tool === 'bloat' ? 1 : -1); qx = cx + (px - cx) * (1 - a); qy = cy + (py - cy) * (1 - a); }
+        else { const th = f * amt * (tool === 'twirlR' ? 1 : -1), co = Math.cos(th), si = Math.sin(th); qx = cx + (px - cx) * co - (py - cy) * si; qy = cy + (px - cx) * si + (py - cy) * co; }
+        sample(qx, qy); un[c] = n; ux[c] = qx + S2[0] - px; uy[c++] = qy + S2[1] - py;
       }
-      for (let q = 0; q < upd.length; q += 3) { F.dx[upd[q]] = upd[q + 1]; F.dy[upd[q]] = upd[q + 2]; }
-    }
+      for (let q = 0; q < c; q++) { F.dx[un[q]] = ux[q]; F.dy[un[q]] = uy[q]; }
+    };
+    const fade = (cx, cy, r, k) => { // «Вернуть» прежних версий: понемногу за каждый штамп
+      const [i0, i1, j0, j1] = span(cx, cy, r);
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const t = Math.hypot(i * cell - cx, j * cell - cy) / r; if (t >= 1) continue; const n = j * nx + i, q = 1 - (1 - t * t) ** 2 * 0.35 * k; F.dx[n] *= q; F.dy[n] *= q; }
+    };
+    // «Вернуть», «Защита» и её снятие: важно, что закрасили, а не сколько раз провели. cov — наибольшее покрытие за этот штрих
+    const cover = (tool, cx, cy, r, k, cov) => {
+      const [i0, i1, j0, j1] = span(cx, cy, r), h = CORE[tool];
+      if (tool === 'freeze' && !F.mask) F.mask = new Float32Array(nx * ny); const M = F.mask; if (tool === 'thaw' && !M) return;
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const t = Math.hypot(i * cell - cx, j * cell - cy) / r; if (t >= 1) continue;
+        const n = j * nx + i, a = cov[n], b = flat(t, h) * k * (tool === 'restore' && M ? 1 - M[n] : 1); if (b <= a) continue;
+        cov[n] = b; const q = a >= 1 ? 0 : (1 - b) / (1 - a);
+        if (tool === 'restore') { F.dx[n] *= q; F.dy[n] *= q; } else if (tool === 'thaw') M[n] *= q; else M[n] = 1 - (1 - M[n]) * q;
+      }
+    };
     for (let si = 0; si < list.length; si++) {
-      const s = list[si], r = Math.max(cell * 1.5, rpx(s)), step = Math.max(cell * 0.5, r * 0.12), k = s.k == null ? 0.5 : s.k;
-      let d = F.done[si]; if (!d) { d = F.done[si] = { tool: s.tool, r: s.r, k: s.k, n: 0, last: null, pos: null }; }
+      const s = list[si], v2 = s.v === 2, r = Math.max(cell * 1.5, rpx(s)), k = s.k == null ? 0.5 : s.k, T = s.tool, area = T === 'freeze' || T === 'thaw' || (v2 && T === 'restore'), drag = T === 'warp' || T === 'push';
+      let d = F.done[si];
+      if (!d) {
+        // снимок поля перед каждым из последних штрихов: ↶ возвращает его, а не пересчитывает всё с начала
+        if (list.length - si <= F.keep) { F.marks.push({ n: si, dx: F.dx.slice(), dy: F.dy.slice(), mask: F.mask && F.mask.slice() }); if (F.marks.length > F.keep) F.marks.shift(); }
+        d = F.done[si] = { tool: T, r: s.r, k: s.k, v: s.v, n: 0, first: null, last: null, pos: null, cov: null };
+      }
+      if (area && d.n < s.pts.length && !d.cov) d.cov = new Float32Array(nx * ny);
+      const amt = !v2 ? (drag ? 0.35 + 0.65 * k : (T === 'bloat' || T === 'pinch' ? 0.07 : 0.12) * k) : drag ? rate(k) : (T === 'bloat' || T === 'pinch' ? 0.06 : 0.11) * rate(k);
+      const put = (x, y, ddx, ddy) => { if (area) cover(T, x, y, r, T === 'restore' ? k : 1, d.cov); else if (T === 'restore') fade(x, y, r, k); else shift(T, x, y, r, amt, ddx, ddy, v2); };
       for (let pi = d.n; pi < s.pts.length; pi++) {
         const [x, y] = map(s.pts[pi]);
-        if (!d.pos) { d.pos = [x, y]; if (s.tool !== 'warp') stamp(s.tool, x, y, r, k, 0, 0); }
+        if (!d.pos) { d.pos = [x, y]; if (!drag) put(x, y, 0, 0); }
         else {
-          // штампы через равный шаг от последнего штампа; остаток пути достанется следующей точке
           const [px, py] = d.pos, L = Math.hypot(x - px, y - py);
-          for (let t = step; t <= L; t += step) {
-            const nx2 = px + ((x - px) * t) / L, ny2 = py + ((y - py) * t) / L;
-            stamp(s.tool, nx2, ny2, r, k, nx2 - d.pos[0], ny2 - d.pos[1]); d.pos = [nx2, ny2];
+          if (v2 && (drag || area)) { // шаг не крупнее 5 % радиуса и всегда до самой точки пальца — предмет не отстаёт и не дёргается
+            const m = Math.ceil(L / Math.max(cell * 0.5, r * (area ? 0.12 : 0.05))), ex = (x - px) / m, ey = (y - py) / m;
+            for (let q = 1; q <= m; q++) put(px + ex * q, py + ey * q, ex, ey); d.pos = [x, y];
+          } else {
+            if (v2 && !L) put(x, y, 0, 0); // палец держат на месте: раздуваем и закручиваем дальше
+            // штампы через равный шаг от последнего штампа; остаток пути достанется следующей точке
+            const step = Math.max(cell * 0.5, r * 0.12);
+            for (let t = step; t <= L; t += step) { const nx2 = px + ((x - px) * t) / L, ny2 = py + ((y - py) * t) / L; put(nx2, ny2, nx2 - d.pos[0], ny2 - d.pos[1]); d.pos = [nx2, ny2]; }
           }
         }
-        d.n = pi + 1; d.last = s.pts[pi];
+        d.n = pi + 1; d.last = s.pts[pi]; d.first = s.pts[0];
       }
+      if (si < list.length - 1) d.cov = null; // штрих закончен
     }
-    let mx = 0; for (let i = 0; i < F.dx.length; i++) { const v = Math.abs(F.dx[i]) + Math.abs(F.dy[i]); if (v > mx) mx = v; }
-    F.max = mx; return F;
+    if (F.scan) { // где есть сдвиг (box, узлы) и какой наибольший: вне этой части картинка не меняется
+      let mx = 0, i0 = nx, i1 = -1, j0 = ny, j1 = -1; F.scan = false;
+      for (let j = 0, n = 0; j < ny; j++) for (let i = 0; i < nx; i++, n++) { const v = Math.abs(F.dx[n]) + Math.abs(F.dy[n]); if (v > 1e-3) { if (v > mx) mx = v; if (i < i0) i0 = i; if (i > i1) i1 = i; if (j < j0) j0 = j; j1 = j; } }
+      F.max = mx; F.box = mx ? { i0: Math.max(0, i0 - 1), i1: Math.min(nx - 1, i1 + 1), j0: Math.max(0, j0 - 1), j1: Math.min(ny - 1, j1 + 1) } : null;
+    }
+    return F;
   }
   function liqField(op, info, src) {
     const list = op.strokes || [], long = Math.max(src.w, src.h), sA = M.scale(info.A);
-    lq = fieldFor(lq, `${op.id}|${info.gw}x${info.gh}|${JSON.stringify(info.F)}`, list, info.gw, info.gh);
-    return runStrokes(lq, list, (p) => P3.apply(info.F, p[0] * src.w, p[1] * src.h), (s) => s.r * long * sA);
+    return runStrokes(field(lq, `${op.id}|${info.gw}x${info.gh}|${JSON.stringify(info.F)}`, list, info.gw, info.gh, 6, 8), list, (p) => P3.apply(info.F, p[0] * src.w, p[1] * src.h), (s) => s.r * long * sA);
   }
-  // Пластика слоя: сетка в локальных px слоя W×H (масштаб 1); точки — доли размера (−0.5..0.5), r — доля ширины
+  // Пластика слоя: сетка в локальных px слоя W×H (масштаб 1); точки — доли размера (−0.5..0.5), r — доля ширины.
+  // pad — запас вокруг слоя: вытянутое за его рамку не обрезается по прямой (мазки v: 2). Растёт ступенями, чтобы сетка не пересчитывалась на каждой точке
+  function layerPad(list, W, H) {
+    const L = Math.max(W, H); let p = 0;
+    for (const s of list) if (s.v === 2 && !['restore', 'freeze', 'thaw'].includes(s.tool)) for (const [x, y] of s.pts) p = Math.max(p, Math.abs(x) * W - W / 2 + s.r * W, Math.abs(y) * H - H / 2 + s.r * W);
+    return Math.min(1, Math.ceil((p / L) * 4 - 1e-6) / 4) * L;
+  }
   function liqFieldLayer(l, W, H) {
-    const list = (l.liq && l.liq.strokes) || [], F = fieldFor(lqLayer.get(l.id), `${l.id}|${W}x${H}`, list, W, H);
-    lqLayer.set(l.id, F); if (lqLayer.size > 8) lqLayer.delete(lqLayer.keys().next().value);
-    return runStrokes(F, list, (p) => [(p[0] + 0.5) * W, (p[1] + 0.5) * H], (s) => s.r * W);
+    const list = (l.liq && l.liq.strokes) || [], pad = layerPad(list, W, H), F = field(lqLayer, `${l.id}|${W}x${H}|${pad}`, list, W + 2 * pad, H + 2 * pad, 6, 4); F.pad = pad;
+    return runStrokes(F, list, (p) => [(p[0] + 0.5) * W + pad, (p[1] + 0.5) * H + pad], (s) => s.r * W);
   }
-  // Деформирует картинку слоя (она покрывает локальный прямоугольник W×H) полем F
+  // Деформирует картинку слоя (она покрывает локальный прямоугольник W×H) полем F. Ответ: холст c и его место x, y, w, h в том же прямоугольнике —
+  // с запасом pad холст больше слоя, но не больше, чем нужно для видимого
   function warpImage(img, F, W, H) {
-    const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height, inp = bufOf(img), out = U.canvas(iw, ih), ox = out.getContext('2d'), id = ox.createImageData(iw, ih), od = id.data;
-    const kx = W / iw, ky = H / ih, { cell, nx, ny } = F;
-    for (let y = 0; y < ih; y++) {
-      const Y = (y + 0.5) * ky, gy = Math.min(ny - 1.001, Math.max(0, Y / cell)), y0 = gy | 0, fy = gy - y0;
-      for (let x = 0; x < iw; x++) {
-        const X = (x + 0.5) * kx, gx = Math.min(nx - 1.001, Math.max(0, X / cell)), x0 = gx | 0, fx = gx - x0, i = y0 * nx + x0;
+    const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height, kx = W / iw, ky = H / ih, { cell, nx, ny } = F, pad = F.pad || 0; let bx = 0, by = 0, bw = iw, bh = ih, q = 1;
+    if (pad) {
+      let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+      for (let j = 0, n = 0; j < ny; j++) for (let i = 0; i < nx; i++, n++) { const X = i * cell - pad, Y = j * cell - pad, u = X + F.dx[n], v = Y + F.dy[n]; if (u < -cell || v < -cell || u > W + cell || v > H + cell) continue; if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y; }
+      if (x1 < x0) return { c: U.canvas(1, 1), x: 0, y: 0, w: 1, h: 1 };
+      bx = Math.floor(Math.max(-pad, x0 - cell) / kx); by = Math.floor(Math.max(-pad, y0 - cell) / ky); bw = Math.ceil(Math.min(W + pad, x1 + cell) / kx) - bx; bh = Math.ceil(Math.min(H + pad, y1 + cell) / ky) - by; q = Math.min(1, Math.sqrt(16e6 / (bw * bh)));
+    }
+    const ow = Math.max(1, Math.floor(bw * q)), oh = Math.max(1, Math.floor(bh * q)), out = U.canvas(ow, oh);
+    warpRect(bufOf(img), F, W, H, out, bx, by, bw / ow, bh / oh, { x: 0, y: 0, w: ow, h: oh }); return { c: out, x: bx * kx, y: by * ky, w: bw * kx, h: bh * ky };
+  }
+  // То же под пальцем: холст — весь слой с запасом, пересчитывается только то, что изменил палец
+  let live = null;
+  function warpLive(img, F, W, H) {
+    const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height, kx = W / iw, ky = H / ih, pad = F.pad || 0, bx = Math.floor(-pad / kx), by = Math.floor(-pad / ky), ow = Math.ceil((W + pad) / kx) - bx, oh = Math.ceil((H + pad) / ky) - by;
+    if (!live || live.img !== img || live.F !== F) { dropLive(); live = { img, F, inp: bufOf(img), cv: U.canvas(ow, oh) }; all(F); }
+    const d = F.dirty; F.dirty = null;
+    if (d) { const c = F.cell, x0 = Math.max(0, Math.floor(((d.i0 - 1) * c - pad) / kx) - bx), y0 = Math.max(0, Math.floor(((d.j0 - 1) * c - pad) / ky) - by), x1 = Math.min(ow, Math.ceil(((d.i1 + 1) * c - pad) / kx) - bx), y1 = Math.min(oh, Math.ceil(((d.j1 + 1) * c - pad) / ky) - by); if (x1 > x0 && y1 > y0) warpRect(live.inp, F, W, H, live.cv, bx, by, 1, 1, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }); }
+    return { c: live.cv, x: bx * kx, y: by * ky, w: ow * kx, h: oh * ky };
+  }
+  function dropLive() { if (live) live.cv.width = 0; live = null; }
+  // Участок R холста out: точка (x, y) холста — точка (bx + x·qx, by + y·qy) картинки inp
+  function warpRect(inp, F, W, H, out, bx, by, qx, qy, R) {
+    const iw = inp.w, ih = inp.h, kx = W / iw, ky = H / ih, { cell, nx, ny } = F, pad = F.pad || 0, ox = out.getContext('2d'), id = ox.createImageData(R.w, R.h), od = id.data;
+    for (let y = 0; y < R.h; y++) {
+      const Y = (by + (R.y + y + 0.5) * qy) * ky, gy = Math.min(ny - 1.001, Math.max(0, (Y + pad) / cell)), y0 = gy | 0, fy = gy - y0;
+      for (let x = 0; x < R.w; x++) {
+        const X = (bx + (R.x + x + 0.5) * qx) * kx, gx = Math.min(nx - 1.001, Math.max(0, (X + pad) / cell)), x0 = gx | 0, fx = gx - x0, i = y0 * nx + x0;
         const ddx = (F.dx[i] * (1 - fx) + F.dx[i + 1] * fx) * (1 - fy) + (F.dx[i + nx] * (1 - fx) + F.dx[i + nx + 1] * fx) * fy;
         const ddy = (F.dy[i] * (1 - fx) + F.dy[i + 1] * fx) * (1 - fy) + (F.dy[i + nx] * (1 - fx) + F.dy[i + nx + 1] * fx) * fy;
-        const sx = (X + ddx) / kx - 0.5, sy = (Y + ddy) / ky - 0.5, o = (y * iw + x) * 4;
+        const sx = (X + ddx) / kx - 0.5, sy = (Y + ddy) / ky - 0.5, o = (y * R.w + x) * 4;
+        if (pad) { const e = Math.min(1, sx + 1, sy + 1, iw - sx, ih - sy); if (e <= 0) continue; bilA(inp, sx, sy, od, o); if (e < 1) od[o + 3] *= e; continue; } // край картинки — гладкий
         if (sx < -0.5 || sy < -0.5 || sx > iw - 0.5 || sy > ih - 0.5) { od[o + 3] = 0; continue; }
         bilA(inp, sx, sy, od, o);
       }
     }
-    ox.putImageData(id, 0, 0); return out;
+    ox.putImageData(id, R.x, R.y);
   }
   // билинейная выборка с альфой (премультиплицированно, чтобы прозрачный край не темнел)
   function bilA(b, x, y, od, o) {
@@ -828,32 +905,71 @@
     if (a > 0) for (let k = 0; k < 3; k++) od[o + k] = (d[p + k] * wp + d[q + k] * wq + d[r + k] * wr + d[s + k] * ws) / a;
     od[o + 3] = a;
   }
-  function applyLiquify(c, op, rc, S) {
-    const F = liqField(op, S.info, S.src); if (!F.max) return c;
-    const r = rc.rect, inp = bufOf(c), out = U.canvas(r.w, r.h), ox = out.getContext('2d'), id = ox.createImageData(r.w, r.h), od = id.data, smp = [0, 0, 0], sx = S.sx, sy = S.sy, cell = F.cell, nx = F.nx, ny = F.ny;
-    let clear = false; for (let i = 3; i < inp.d.length; i += 4) if (inp.d[i] < 255) { clear = true; break; } // есть прозрачное — оно едет вместе с цветом, иначе за краем фигуры тянулась бы чернота
-    for (let y = 0; y < r.h; y++) {
-      const Yf = (r.y + y + 0.5) / sy, gy = Math.min(ny - 1.001, Math.max(0, Yf / cell)), y0 = gy | 0, fy = gy - y0;
-      for (let x = 0; x < r.w; x++) {
-        const Xf = (r.x + x + 0.5) / sx, gx = Math.min(nx - 1.001, Math.max(0, Xf / cell)), x0 = gx | 0, fx = gx - x0, i = y0 * nx + x0;
-        const ddx = (F.dx[i] * (1 - fx) + F.dx[i + 1] * fx) * (1 - fy) + (F.dx[i + nx] * (1 - fx) + F.dx[i + nx + 1] * fx) * fy;
-        const ddy = (F.dy[i] * (1 - fx) + F.dy[i + 1] * fx) * (1 - fy) + (F.dy[i + nx] * (1 - fx) + F.dy[i + nx + 1] * fx) * fy;
-        const o = (y * r.w + x) * 4;
-        if (clear) { bilA(inp, (Xf + ddx) * sx - 0.5 - r.x, (Yf + ddy) * sy - 0.5 - r.y, od, o); continue; }
-        bil(inp, (Xf + ddx) * sx - 0.5 - r.x, (Yf + ddy) * sy - 0.5 - r.y, smp);
-        od[o] = smp[0]; od[o + 1] = smp[1]; od[o + 2] = smp[2]; od[o + 3] = inp.d[o + 3];
+  // Откуда берутся пиксели участка r кадра S: ровно эта часть кадра и нужна на входе (не «запас» шириной в наибольший сдвиг:
+  // предмет, убранный за край, превращал сохранение 24 Мп в тысячи крошечных тайлов). Внутри клетки сетки точка источника —
+  // среднее между её углами, поэтому хватает узлов вокруг участка.
+  function liqSrc(op, r, S) {
+    const F = liqField(op, S.info, S.src); if (!F.max) return r;
+    const kx = F.cell * S.sx, ky = F.cell * S.sy, { nx, ny } = F, i0 = Math.min(nx - 2, Math.max(0, Math.floor(r.x / kx))), i1 = Math.min(nx - 1, Math.ceil((r.x + r.w) / kx)), j0 = Math.min(ny - 2, Math.max(0, Math.floor(r.y / ky))), j1 = Math.min(ny - 1, Math.ceil((r.y + r.h) / ky));
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (let j = j0; j <= j1; j++) for (let i = i0, n = j * nx + i0; i <= i1; i++, n++) { const X = i * kx + F.dx[n] * S.sx, Y = j * ky + F.dy[n] * S.sy; if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y; }
+    const fold = (a, b, W) => { // за краем кадра — отражение (v: 2) или крайний пиксель
+      if (op.v === 2) { if (a < 0) { b = Math.max(b, -a); a = Math.min(Math.max(0, b), 0); } if (b > W) { a = Math.min(a, 2 * W - b); b = W; } }
+      a = Math.max(0, Math.min(W - 2, Math.floor(a) - 2)); return [a, Math.min(W, Math.max(a + 2, Math.ceil(b) + 2))];
+    };
+    const [ax, bx] = fold(x0, x1, S.GW), [ay, by] = fold(y0, y1, S.GH), X0 = Math.min(ax, r.x), Y0 = Math.min(ay, r.y), q = boxPx(F, F.box, S, r);
+    if (q.w === r.w && q.h === r.h) return { x: ax, y: ay, w: bx - ax, h: by - ay }; // сдвинут весь участок — то, что было на его месте, не нужно
+    return G.R.clamp({ x: X0, y: Y0, w: Math.max(bx, r.x + r.w) - X0, h: Math.max(by, r.y + r.h) - Y0 }, S.GW, S.GH);
+  }
+  // Деформация участка q (px кадра S) из inp (часть кадра с углом ix, iy) в пиксели od холста с углом ox, oy и шириной ow
+  function liqPixels(F, inp, ix, iy, S, q, od, ox, oy, ow, mirror, clear) {
+    const { cell, nx, ny } = F, sx = S.sx, sy = S.sy, W = S.GW, H = S.GH, d = inp.d, iw = inp.w, mx = iw - 1, my = inp.h - 1, D = F.dx, V = F.dy;
+    for (let y = q.y; y < q.y + q.h; y++) {
+      const Yf = (y + 0.5) / sy, gy = Math.min(ny - 1.001, Math.max(0, Yf / cell)), y0 = gy | 0, fy = gy - y0;
+      for (let x = q.x, o = ((y - oy) * ow + q.x - ox) * 4; x < q.x + q.w; x++, o += 4) {
+        const Xf = (x + 0.5) / sx, gx = Math.min(nx - 1.001, Math.max(0, Xf / cell)), x0 = gx | 0, fx = gx - x0, i = y0 * nx + x0;
+        let X = (Xf + (D[i] * (1 - fx) + D[i + 1] * fx) * (1 - fy) + (D[i + nx] * (1 - fx) + D[i + nx + 1] * fx) * fy) * sx, Y = (Yf + (V[i] * (1 - fx) + V[i + 1] * fx) * (1 - fy) + (V[i + nx] * (1 - fx) + V[i + nx + 1] * fx) * fy) * sy;
+        if (mirror) { if (X < 0) X = -X; else if (X > W) X = 2 * W - X; if (Y < 0) Y = -Y; else if (Y > H) Y = 2 * H - Y; X = X < 0 ? 0 : X > W ? W : X; Y = Y < 0 ? 0 : Y > H ? H : Y; }
+        X -= 0.5 + ix; Y -= 0.5 + iy; if (clear) { bilA(inp, X, Y, od, o); continue; }
+        X = X < 0 ? 0 : X > mx ? mx : X; Y = Y < 0 ? 0 : Y > my ? my : Y;
+        const u = X | 0, v = Y | 0, a = X - u, b = Y - v, p = (v * iw + u) * 4, r = u < mx ? 4 : 0, t = v < my ? iw * 4 : 0, w0 = (1 - a) * (1 - b), w1 = a * (1 - b), w2 = (1 - a) * b, w3 = a * b;
+        od[o] = d[p] * w0 + d[p + r] * w1 + d[p + t] * w2 + d[p + t + r] * w3; od[o + 1] = d[p + 1] * w0 + d[p + r + 1] * w1 + d[p + t + 1] * w2 + d[p + t + r + 1] * w3;
+        od[o + 2] = d[p + 2] * w0 + d[p + r + 2] * w1 + d[p + t + 2] * w2 + d[p + t + r + 2] * w3; od[o + 3] = 255;
       }
     }
-    ox.putImageData(id, 0, 0); return out;
+  }
+  const hasClear = (b) => { for (let i = 3; i < b.d.length; i += 4) if (b.d[i] < 255) return true; return false; }; // прозрачное едет вместе с цветом, иначе за краем фигуры тянулась бы чернота
+  // Узлы сетки {i0…j1} → px кадра S, не шире участка r
+  const boxPx = (F, b, S, r) => { const kx = F.cell * S.sx, ky = F.cell * S.sy, x0 = Math.max(r.x, Math.floor(b.i0 * kx) - 1), y0 = Math.max(r.y, Math.floor(b.j0 * ky) - 1); return { x: x0, y: y0, w: Math.max(0, Math.min(r.x + r.w, Math.ceil(b.i1 * kx) + 1) - x0), h: Math.max(0, Math.min(r.y + r.h, Math.ceil(b.j1 * ky) + 1) - y0) }; };
+  // Участок r кадра из холста c, который покрывает inR (см. liqSrc)
+  function applyLiquify(c, op, inR, r, S) {
+    const F = liqField(op, S.info, S.src), out = U.canvas(r.w, r.h), x = out.getContext('2d'); x.drawImage(c, inR.x - r.x, inR.y - r.y);
+    const q = F.box && boxPx(F, F.box, S, r); if (!q || !q.w || !q.h) return out;
+    const inp = bufOf(c), id = x.createImageData(q.w, q.h); liqPixels(F, inp, inR.x, inR.y, S, q, id.data, q.x, q.y, q.w, op.v === 2, hasClear(inp));
+    x.putImageData(id, q.x - r.x, q.y - r.y); return out;
+  }
+  // Пластика под пальцем: вход и готовая картинка остаются в памяти, пересчитывается только то, что изменил палец.
+  // Холст один и тот же на все кадры — в кэш шагов он не попадает. Их два: во время мазка (вполовину) и полный, у каждого своё «ещё не пересчитано».
+  const uni = (a, b) => (!a ? b : !b ? a : { i0: Math.min(a.i0, b.i0), i1: Math.max(a.i1, b.i1), j0: Math.min(a.j0, b.j0), j1: Math.max(a.j1, b.j1) });
+  function liveLiquify(P, op, k, S) {
+    const whole = { x: 0, y: 0, w: S.GW, h: S.GH }, key = `${S.opsKeys[k - 1]}|${op.id}|${op.v}|${S.GW}x${S.GH}`, F = liqField(op, S.info, S.src), all = P.liqLive || (P.liqLive = new Map()), n = S.GW + 'x' + S.GH; let L = all.get(n);
+    if (F.dirty) { for (const q of all.values()) if (q.F === F) q.dirty = uni(q.dirty, F.dirty); F.dirty = null; }
+    if (!L || L.key !== key || L.F !== F) {
+      const c = P.stage(whole, k - 1, S), inp = bufOf(c), cv = U.canvas(S.GW, S.GH); cv.getContext('2d').drawImage(c, 0, 0);
+      if (L) L.cv.width = 0; all.delete(n); if (all.size > 1) { const [m, old] = all.entries().next().value; old.cv.width = 0; all.delete(m); }
+      all.set(n, L = { key, F, inp, cv, clear: hasClear(inp), dirty: F.box });
+    }
+    const q = L.dirty && boxPx(F, L.dirty, S, whole); L.dirty = null;
+    if (q && q.w > 0 && q.h > 0) { const x = L.cv.getContext('2d'), id = x.createImageData(q.w, q.h); liqPixels(F, L.inp, 0, 0, S, q, id.data, q.x, q.y, q.w, op.v === 2, L.clear); x.putImageData(id, q.x, q.y); }
+    return L.cv;
   }
 
   Object.assign(OPS, {
     erase: { margin: () => 0, run },
     clone: { margin: () => 0, run },
     liquify: {
-      margin: (op, rc) => { const F = liqField(op, rc.info, rc.src); return F.max ? Math.ceil(F.max * (rc.eo.fw / rc.info.gw)) + 3 : 0; },
-      apply: (c, op, rc, P, S) => applyLiquify(c, op, rc, S),
+      from: liqSrc, draw: applyLiquify, live: liveLiquify,
     },
   });
-  root.PXHeal = { liqField, liqFieldLayer, warpImage, flood };
+  root.PXHeal = { liqField, liqFieldLayer, warpImage, warpLive, dropLive, flood, brush: { flat, rate, CORE } };
 })(typeof self !== 'undefined' ? self : globalThis);

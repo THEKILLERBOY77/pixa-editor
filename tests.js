@@ -46,8 +46,22 @@
   const input = (sel, v, change) => { const el = $(sel); if (!el) throw new Error('Нет элемента ' + sel); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); if (change) el.dispatchEvent(new Event('change', { bubbles: true })); };
   const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
   const settle = async () => { await frame(); await frame(); A.renderNow(false); };
+  // тайлы 200 и 4096 дают один и тот же файл
+  const seamlessPng = async (thr = 3) => { const a = await decode((await A.exportNow({ format: 'png', tile: 200 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob); return { a, b, r: diff(a, b, thr) }; };
   const ptr = (type, xf, yf, id) => { const v = $('#view'), r = v.getBoundingClientRect(); const el = type === 'pointerdown' ? document.elementFromPoint(r.left + xf * r.width, r.top + yf * r.height) || $('#stage') : $('#stage'); el.dispatchEvent(new PointerEvent(type, { pointerId: id, clientX: r.left + xf * r.width, clientY: r.top + yf * r.height, bubbles: true, isPrimary: id === 1 })); };
   const withDoc = (fn) => { const n = D.clone(E.doc); fn(n); A.setDoc(n); A.renderNow(false); };
+  // Подмена устройства на время fn: строка браузера, «Поделиться», скачивание ссылкой, запрет гасить экран. S.plan — чем ответит
+  // каждое следующее окно «Поделиться»: '' — сохранено, 'hang' — не ответит никогда, иначе имя ошибки; ожидаемые сбои в журнал не идут
+  const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15', ANDROID = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome/140', WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140';
+  async function onDevice(ua, fn) {
+    const S = { plan: [], calls: [], down: [], can: true, held: 0, errs: [] }, clk = HTMLAnchorElement.prototype.click, ce = console.error;
+    const mock = { userAgent: ua, platform: 'x', canShare: () => S.can, share: (o) => { S.calls.push(o.files); const m = S.plan.shift(); return m === 'hang' ? new Promise(() => {}) : m ? Promise.reject(Object.assign(new Error(m), { name: m })) : Promise.resolve(); }, wakeLock: { request: async () => { S.held++; return { release: async () => { S.held--; } }; } } };
+    for (const k in mock) Object.defineProperty(navigator, k, { value: mock[k], configurable: true, writable: true });
+    HTMLAnchorElement.prototype.click = function () { if (this.download) S.down.push(this.download); else clk.call(this); }; console.error = (...a) => { S.errs.push(a.map(String).join(' ')); };
+    try { await fn(S); } finally { for (const k in mock) delete navigator[k]; HTMLAnchorElement.prototype.click = clk; console.error = ce; }
+  }
+  const toastText = () => ($('#toast').classList.contains('hidden') ? '' : $('#toast').textContent), svState = () => $('#sv-state').textContent, sheetOpen = () => !$('#sheet').classList.contains('hidden');
+  const saveClick = async () => { click('#b-save'); await waitFor(() => $('#sv-share'), 20000, 'готовый файл'); };
   const slAt = (el, dx = 0) => { const r = el.getBoundingClientRect(); return { bubbles: true, pointerId: 7, clientX: r.left + r.width / 2 + dx, clientY: r.top + r.height / 2 }; };
   const slTap = (sel, dx = 0) => { const el = $(sel); el.dispatchEvent(new PointerEvent('pointerdown', slAt(el))); el.dispatchEvent(new PointerEvent('pointerup', slAt(el, dx))); };
 
@@ -109,16 +123,16 @@
     const p = s.proxy, cx = { 3: [p.width - 5, p.height - 5], 6: [p.width - 5, 5], 8: [5, p.height - 5] }[o], c = px(p, cx[0], cx[1]);
     ok(c[0] > 180 && c[1] < 90, `ориентация ${o}: в ожидаемом углу цвет ${c}`);
   });
-  await test('История: 150 шагов, лимит 120, отмена и возврат', () => {
-    const h = new D.History({ n: 0 }); for (let i = 1; i <= 150; i++) h.push({ n: i });
-    ok(h.stack.length === 120); ok(h.undo().n === 149); ok(h.redo().n === 150); ok(!h.canRedo);
-    for (let i = 0; i < 60; i++) h.undo(); ok(h.current().n === 90 && h.canUndo);
-    ok(h.push({ n: 90 }) === false, 'одинаковое состояние не пишется'); h.push({ n: 999 }); ok(!h.canRedo, 'новая ветка');
+  await test('История: 230 шагов, лимит 200, отмена и возврат', () => {
+    const h = new D.History({ n: 0 }); for (let i = 1; i <= 230; i++) h.push({ n: i });
+    ok(h.stack.length === 200); ok(h.undo().n === 229); ok(h.redo().n === 230); ok(!h.canRedo);
+    for (let i = 0; i < 60; i++) h.undo(); ok(h.current().n === 170 && h.canUndo);
+    ok(h.push({ n: 170 }) === false, 'одинаковое состояние не пишется'); h.push({ n: 999 }); ok(!h.canRedo, 'новая ветка');
   });
-  await test('История: загруженная копия не меняет запись проекта (и на пределе 120 шагов)', () => {
-    const h = new D.History({ n: 0 }); for (let i = 1; i <= 130; i++) h.push({ n: i });
+  await test('История: загруженная копия не меняет запись проекта (и на пределе 200 шагов)', () => {
+    const h = new D.History({ n: 0 }); for (let i = 1; i <= 230; i++) h.push({ n: i });
     const rec = JSON.parse(JSON.stringify(h.toJSON())), saved = JSON.stringify(rec), g = D.History.from(rec);
-    ok(g.stack.length === 120 && g.current().n === 130, 'загружена');
+    ok(g.stack.length === 200 && g.current().n === 230, 'загружена');
     g.push({ n: 999 }); g.undo(); g.undo(); g.push({ n: 777 });
     ok(JSON.stringify(rec) === saved, 'запись проекта не изменилась');
   });
@@ -127,11 +141,11 @@
     withDoc((n) => { n.ops = [{ id: 'sep', type: 'effect', fx: 'sepia', s: 0.8 }]; });
     tab('effects'); click(`[data-act="effcat"][data-v="${PX.effects.get('glow').cat}"]`); click('[data-act="eff"][data-v="glow"]'); click('[data-act="effmask"]'); ok(E.effMaskOn, 'режим маски');
     for (const y of [0.4, 0.6]) { ptr('pointerdown', 0.3, y, 9); ptr('pointermove', 0.6, y, 9); ptr('pointerup', 0.6, y, 9); }
-    const g = () => E.draft && E.draft.ops.find((o) => o.fx === 'glow');
+    const g = () => E.doc.ops.find((o) => o.fx === 'glow');
     ok(g() && g().mask.strokes.length === 2, 'два штриха');
     click('#b-undo'); ok(g() && g().mask.strokes.length === 1 && E.effMaskOn, '↶ убрал один штрих');
-    click('#b-undo'); ok(g() && !g().mask.strokes.length, '↶ убрал второй штрих');
-    click('#b-undo'); ok(!E.draft && !E.effMaskOn && E.doc.ops.length === 1 && E.doc.ops[0].fx === 'sepia', 'затем — несохранённый эффект целиком, «Сепия» на месте');
+    click('#b-undo'); ok(g() && !g().mask, '↶ убрал второй штрих');
+    click('#b-undo'); ok(!E.draft && !E.effMaskOn && E.doc.ops.length === 1 && E.doc.ops[0].fx === 'sepia', 'затем — сам эффект, «Сепия» на месте');
     click('#b-undo'); ok(!E.doc.ops.length, 'дальше — обычная история');
     tab(null);
   });
@@ -508,6 +522,80 @@
     await A.openBlob(await jpeg(300, 200), 'filters', 'другое фото'); await waitFor(() => !E.saving, 30000, 'прежнее сохранение');
     ok(!$('#sv-share') && !E.lastExport && /прервано/.test($('#toast').textContent), 'файл прежнего фото не предложен, об этом сказано');
   });
+  await test('Сохранение на iPhone: файл готов ≠ сохранён; закрытое, отказавшее, занятое и зависшее «Поделиться» — без ложного «Готово» и без скачивания', async () => {
+    await A.openBlob(await jpeg(600, 400), 'filters', 'поделиться'); await settle();
+    await onDevice(IPHONE, async (S) => {
+      const share = async (m, re) => { S.plan = [m]; click('#sv-share'); await waitFor(() => re.test(svState()), 3000, m + ': ' + re); };
+      click('#b-save'); ok(S.held === 1, 'экран не гаснет'); await waitFor(() => $('#sv-share'), 20000, 'файл'); ok(S.held === 0, 'после сохранения запрет снят');
+      ok(/ещё не сохранён/.test(svState()) && /Фото/.test($('#sv-share').textContent), 'состояние: ' + svState());
+      const img = $('#sheet img'), f = await (await fetch(img.src)).blob(); await img.decode(); ok(f.size === E.lastExport.blob.size && img.naturalWidth === 600 && !img.classList.contains('mini'), 'картинка — сам файл');
+      click('#sheet-bg'); ok(sheetOpen() && /ещё не сохранён/.test(toastText()), 'касание мимо не выбрасывает файл');
+      await share('AbortError', /Не сохранено — окно «Поделиться» закрыто/); await share('NotAllowedError', /не открылось.*палец на картинке/); await share('InvalidStateError', /ещё открыто или не отвечает/);
+      S.can = false; click('#sv-share'); await waitFor(() => /недоступно.*палец/.test(svState()), 3000, '«Поделиться» нет'); S.can = true;
+      S.plan = ['hang', '']; click('#sv-share'); ok($('#sv-share').disabled, 'двойное касание не мешает'); const n = S.calls.length; click('#sv-share'); ok(S.calls.length === n, 'второе окно не открывается');
+      document.dispatchEvent(new Event('visibilitychange')); ok(!$('#sv-share').disabled, 'вернулись в приложение — кнопка работает');
+      click('#sv-share'); await waitFor(() => /^Готово.*Недавно сохранённые/.test(svState()), 3000, 'сохранено');
+      ok(S.calls.every((q) => q.length === 1 && q[0] instanceof File && q[0].size === f.size && q[0].type === 'image/jpeg') && !S.down.length, 'отдан весь файл, скачиваний нет');
+      ok($('#sheet .pri').id === 'sv-close' && $('#sv-share').classList.contains('ghost'), 'главная кнопка — «Закрыть»'); $('#toast').classList.add('hidden'); click('#sv-close'); ok(!sheetOpen() && !toastText(), 'закрыт молча');
+      await saveClick(); click('#sv-close'); ok(/Фото не сохранено/.test(toastText()), 'закрыли несохранённое — сказано');
+    });
+  });
+  await test('Сохранение на компьютере — только скачивание, на Android — «Поделиться», а не вышло — скачивание', async () => {
+    await A.openBlob(await jpeg(600, 400), 'filters', 'скачать'); await settle();
+    await onDevice(WINDOWS, async (S) => {
+      await saveClick(); ok($('#sv-share').textContent === 'Скачать файл', $('#sv-share').textContent); click('#sv-share');
+      ok(S.down.length === 1 && /^pixa-\d+\.jpg$/.test(S.down[0]) && !S.calls.length && /Загрузки/.test(svState()), 'скачан, окна «Поделиться» нет'); click('#sv-close');
+    });
+    await onDevice(ANDROID, async (S) => {
+      await saveClick(); click('#sv-share'); await waitFor(() => /^Готово/.test(svState()), 3000, 'отправлен'); ok(S.calls.length === 1 && !S.down.length, 'через «Поделиться»'); click('#sv-close');
+      S.plan = ['AbortError', 'NotAllowedError']; await saveClick(); click('#sv-share'); await waitFor(() => /Не сохранено/.test(svState()), 3000, 'закрыли'); ok(!S.down.length, 'закрытое окно — не повод скачивать');
+      click('#sv-share'); await waitFor(() => /Загрузки/.test(svState()), 3000, 'скачивание'); ok(S.down.length === 1, 'скачан'); click('#sv-close');
+      await saveClick(); click('#sv-down'); ok(S.down.length === 2 && /Загрузки/.test(svState()), 'кнопка «Скачать файл»'); click('#sv-close');
+    });
+  });
+  await test('Сохранение: «Отменить» срабатывает сразу, чего бы экспорт ни ждал, и следующее сохранение работает', async () => {
+    await A.openBlob(await jpeg(800, 600), 'filters', 'зависло'); await settle(); const d0 = E.doc, never = () => new Promise(() => {}); let free = null;
+    const cancel = async (what, re) => {
+      click('#b-save'); if (re) await waitFor(() => re.test($('#sv-info').textContent), 3000, what + ': этап'); else await sleep(60);
+      ok($('#busy').hidden, what + ': «Отменить» ничем не закрыта'); const t0 = performance.now(); click('#sv-cancel'); await waitFor(() => !E.saving && !sheetOpen(), 1000, what + ': отмена'); ok(performance.now() - t0 < 500 && /отменено/.test(toastText()), what);
+    };
+    const mask = PX.ai.personMask, solve = A.pipe.computeRemoval, full = E.src.full;
+    try {
+      PX.ai.personMask = never; withDoc((n) => { n.ops = [{ id: 'pb', type: 'effect', fx: 'portrait', s: 1 }]; }); await cancel('маска человека', /Ищу человека/);
+      const r = await A.exportNow({ maskWait: 200 }); ok(r.noPerson && r.width === 800, 'маска не пришла — сохраняем без неё и говорим об этом');
+      A.pipe.computeRemoval = () => new Promise((r) => { free = r; }); A.setDoc(d0); withDoc((n) => { n.ops = [{ id: 'e1', type: 'erase', v: 2, strokes: [{ pts: [[0.5, 0.5]], w: 0.05 }] }]; }); await cancel('удаление', /удаления/);
+      A.setDoc(d0); E.src.full = never; await cancel('исходник');
+    } finally { PX.ai.personMask = mask; A.pipe.computeRemoval = solve; E.src.full = full; E.an.maskP = null; if (free) free({ empty: true }); }
+    await saveClick(); ok(E.lastExport.width === 800, 'следующее сохранение'); click('#sv-close');
+  });
+  await test('Сохранение: сбой удаления и пропавший исходник — повтор, а не файл с вернувшимся предметом; ошибка — с «Повторить»', async () => {
+    await A.openBlob(await jpeg(800, 600), 'filters', 'сбой'); await settle(); const solve = A.pipe.computeRemoval; let n = 0, bad = 1;
+    await onDevice(IPHONE, async (S) => {
+      const fails = () => { n = 0; A.pipe.solves && A.pipe.solves.clear(); A.pipe.computeRemoval = function (...a) { return ++n <= bad ? Promise.reject(new Error('проверка')) : solve.apply(this, a); }; };
+      try {
+        fails(); withDoc((d) => { d.ops = [{ id: 'e2', type: 'erase', v: 2, strokes: [{ pts: [[0.05, 0.05]], w: 0.12 }] }]; }); await waitFor(() => n === 1, 5000, 'первый сбой'); await A.pipe.idle();
+        const r = await A.exportNow({ format: 'png' }), p = px(await decode(r.blob), 40, 30); ok(n === 2 && !(p[0] > 200 && p[1] < 60), `посчитано раз: ${n}, красная метка стёрта: ${p}`);
+        bad = 1e9; fails(); click('#b-save'); await waitFor(() => $('#sv-again'), 20000, 'ошибка'); ok(n === 2 && /не получилось рассчитать удаление/.test($('#sv-info').textContent) && !E.lastExport && !E.saving, $('#sv-info').textContent);
+        A.pipe.computeRemoval = solve; click('#sv-again'); await waitFor(() => $('#sv-share'), 20000, 'повтор'); click('#sv-close');
+      } finally { A.pipe.computeRemoval = solve; }
+      await A.saveProject(); const junk = new Blob(['x'], { type: 'image/jpeg' }); junk.slice = () => ({ arrayBuffer: () => Promise.reject(new DOMException('gone', 'NotReadableError')) }); E.src.blob = junk;
+      ok((await A.exportNow()).width === 800 && E.src.blob.size > 1000, 'исходник взят из «Проектов»');
+      E.src.blob = junk; E.src.again = null; click('#b-save'); await waitFor(() => $('#sv-again'), 10000, 'ошибка'); ok(/iPhone закрыл доступ к исходному файлу — откройте фото заново, правки лежат в «Проектах»/.test($('#sv-info').textContent), $('#sv-info').textContent); click('#sv-close');
+      E.src.blob = new Blob(['x'], { type: 'image/jpeg' }); let er = null; try { await A.exportNow(); } catch (e) { er = e; } ok(er && /не хватило памяти/.test(er.message), 'байты на месте, но фото не раскрылось: ' + (er && er.message));
+    });
+    const f = new File([await jpeg(300, 200)], 'x.jpg', { type: 'image/jpeg' }); await A.openBlob(f, null, 'копия'); ok(!(E.srcBlob instanceof File) && E.srcBlob.size === f.size && E.src.blob === E.srcBlob, 'байты выбранного файла — своя копия');
+    f.arrayBuffer = () => Promise.reject(new DOMException('gone', 'NotReadableError')); let err = null; try { await PXSource.own(f); } catch (e) { err = e; } ok(err && err.name === 'SourceGone' && /больше не читается/.test(err.message), 'недоступный файл — не «повреждён»');
+  });
+  await test('Сохранение: недоделанное в инструменте попадает в файл; при вырезке — выбор; в «Обрезке» картинка — с обрезкой', async () => {
+    await A.openBlob(await jpeg(800, 600), null, 'недоделанное'); await settle(); const red = async () => { const p = px(await decode(E.lastExport.blob), 40, 30); return p[0] > 200 && p[1] < 60; }, d0 = E.doc;
+    tab('erase'); E.erase = [{ pts: [[0.05, 0.05]], w: 0.12 }]; await saveClick(); ok(!(await red()) && !E.erase.length && E.doc.ops.length === 1, 'закрашенное удалено'); click('#sv-close');
+    A.setDoc(d0); E.rmWand = [{ u: 0.05, v: 0.05, tol: 0.25 }]; await saveClick(); ok(!(await red()) && !E.rmWand.length, 'выделенное палочкой удалено'); click('#sv-close');
+    E.rmWand = [{ u: 0.05, v: 0.05, tol: 0.25 }]; await A.openBlob(await jpeg(800, 600), 'erase', 'другое'); await settle(); ok(!E.rmWand.length, 'выделение не переходит на другое фото');
+    tab('cutout'); const c = E.cut, x = c.mask.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, c.mask.width / 2, c.mask.height); c.area = 0.5;
+    click('#b-save'); click('[data-x="cut"]'); await waitFor(() => $('#sv-share'), 20000, 'вырезка'); ok(E.lastExport.format === 'png' && px(await decode(E.lastExport.blob), 700, 300)[3] === 0 && !E.doc.layers.length, 'только вырезка'); click('#sv-close');
+    click('#b-save'); click('[data-x="all"]'); await waitFor(() => $('#sv-share'), 20000, 'целиком'); ok(E.lastExport.format === 'jpeg' && E.doc.layers.length === 1, 'целиком, вырезка — слой'); click('#sv-close');
+    tab('crop'); withDoc((n) => { n.geo.crop = { x: 0.5, y: 0, w: 0.5, h: 0.5 }; }); await saveClick(); const i = $('#sheet img'); await i.decode(); ok(i.naturalWidth === 400 && i.naturalHeight === 300, `картинка ${i.naturalWidth}×${i.naturalHeight}`); click('#sv-close');
+  });
   await test('Не фото или повреждённый файл — понятная ошибка по-русски', async () => {
     for (const b of [new Blob([new Uint8Array(4000).fill(7)], { type: 'image/jpeg' }), new Blob(['просто текст'], { type: 'text/plain' })]) {
       let err = null; try { await PXSource.load(b); } catch (e) { err = e; }
@@ -854,7 +942,7 @@
     click('[data-act="quick"][data-v="vivid"]'); near(E.doc.color.quick.vivid, 1, 1e-9, 'сила не потерялась'); ok($('[data-in="q:vivid"]') && $('[data-act="quick-done"]'), 'ползунок и «Редактировать дальше» вместе');
     click('[data-act="quick"][data-v="vivid"]'); ok(E.doc.color.quick.vivid == null, 'живость выключена');
     click('[data-act="quick"][data-v="vivid"]'); near(E.doc.color.quick.vivid, 1, 1e-9, 'включилась с прежней силой');
-    click('[data-act="quick-done"]'); ok(E.tab === null && $('#tbar').hidden && $$('#panel [data-tab]').length === 15, 'сетка всех инструментов');
+    click('[data-act="quick-done"]'); ok(E.tab === null && $('#tbar').hidden && $$('#panel [data-tab]').length === 16, 'сетка всех инструментов');
   });
   await test('Быстрое «Авто» заметно осветляет тёмное фото (+15 уровней и больше), светлое не пересвечивает', async () => {
     const mk = (l0, l1) => { const c = U.canvas(800, 600), x = c.getContext('2d'), g = x.createLinearGradient(0, 0, 800, 600); g.addColorStop(0, `rgb(${l0},${l0},${l0 + 6})`); g.addColorStop(1, `rgb(${Math.min(255, l1 + 10)},${l1},${l1 - 8})`); x.fillStyle = g; x.fillRect(0, 0, 800, 600);
@@ -1089,9 +1177,9 @@
     await A.openBlob(await jpeg(1600, 1200), 'filters', 'ui'); await settle();
     for (const t of ['crop', 'filters', 'adjust', 'erase', 'effects', 'text', 'draw', 'frame', 'filters']) { tab(t); await settle(); ok(E.tab === t && $('#panel').innerHTML.length > 20, t); }
   });
-  await test('Интерфейс: сетка 13 инструментов, вход, ✓ применяет, ✕ отменяет всё в инструменте', async () => {
+  await test('Интерфейс: сетка 16 инструментов, вход, ✓ применяет, ✕ отменяет всё в инструменте', async () => {
     tab(null); ok(E.tab === null && $('#tbar').hidden, 'сетка');
-    const tiles = $$('#panel .tl[data-tab]'); ok(tiles.length === 15 && tiles.every((b) => b.querySelector('svg')), 'плитки со значками');
+    const tiles = $$('#panel .tl[data-tab]'); ok(tiles.length === 16 && tiles.every((b) => b.querySelector('svg')), 'плитки со значками');
     click('#panel .tl[data-tab="adjust"]'); click('[data-act="adjgrp"][data-v="basic"]'); ok(E.tab === 'adjust' && !$('#tbar').hidden && $('#t-name').textContent === 'Настройка', 'экран инструмента');
     ok($$('#panel .sg').length === 6 && $$('#panel .prm').length >= 10 && $$('#panel input[type=range]').length >= 1, 'разделы, параметры, ползунок');
     click('[data-act="adjkey"][data-v="brightness"]'); input('[data-in="a:brightness"]', 30, true); near(E.doc.color.adj.brightness, 0.3, 1e-9);
@@ -1358,7 +1446,7 @@
     ok(!E.doc.ops.some((o) => o.type === 'effect' && !o.tool) && !$('#panel [data-act="effsel"]'), 'мозаика не попадает в стек «Эффектов»');
     click('[data-act="rmmode"][data-v="mosaic"]'); click('[data-act="mosstyle"][data-v="bars"]'); click('[data-act="mosshape"][data-v="rect"]');
     ptr('pointerdown', 0.6, 0.6, 3); ptr('pointermove', 0.8, 0.8, 3); ptr('pointerup', 0.8, 0.8, 3);
-    const op = E.draft && E.draft.ops.find((o) => o.tool === 'mosaic' && o.fx === 'bars'); ok(op && op.mask.polys.length === 1, 'прямоугольник через интерфейс');
+    const op = !E.draft && E.doc.ops.find((o) => o.tool === 'mosaic' && o.fx === 'bars'); ok(op && op.mask.polys.length === 1, 'прямоугольник через интерфейс');
     A.applyDraft();
   });
   await test('Пластика: сдвиг двигает, «Вернуть» возвращает, без швов на тайлах', async () => {
@@ -1373,10 +1461,10 @@
     const back = { tool: 'restore', pts: [], r: 0.12, k: 1 }; for (let i = 0; i < 8; i++) back.pts.push([0.4 + 0.03 * (i % 4), 0.5]);
     withDoc((n) => { n.ops = [{ id: 'lq2', type: 'liquify', strokes: [warp, back, Object.assign({}, back), Object.assign({}, back)] }]; });
     const r = await decode((await A.exportNow({ format: 'png' })).blob); ok(px(r, 400, 300)[0] < 80, '«Вернуть» вернуло линию: ' + px(r, 400, 300));
-    // интерфейс: штрих пальцем создаёт черновик, ✓ сохраняет
+    // интерфейс: штрих пальцем — сразу шаг истории
     withDoc((n) => { n.ops = []; }); click('[data-act="liqtool"][data-v="bloat"]');
     ptr('pointerdown', 0.5, 0.5, 6); ptr('pointermove', 0.52, 0.5, 6); ptr('pointerup', 0.52, 0.5, 6);
-    ok(E.draft && E.draft.ops.some((o) => o.type === 'liquify' && o.strokes[0].tool === 'bloat'), 'черновик пластики'); await A.toolOk();
+    ok(!E.draft && E.doc.ops.some((o) => o.type === 'liquify' && o.strokes[0].tool === 'bloat'), 'шаг пластики'); await A.toolOk();
     ok(E.doc.ops.some((o) => o.type === 'liquify'), 'пластика применена');
   });
   await test('Пластика на фото с убранным фоном: край фигуры едет целиком, без черноты', async () => {
@@ -1388,6 +1476,136 @@
       const d = b.getContext('2d').getImageData(0, 0, 800, 600).data; let dark = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 60 && d[i] < 150) dark++; ok(dark === 0, 'чёрных точек ' + dark);
       ok((edge(b) - 560) * sign > 15, 'край сдвинулся: ' + edge(b));
     }
+  });
+  /* ===== Пластика по пальцу, отмена по мазку, круг кисти, «Вернуть» ===== */
+  section('Пластика по пальцу, отмена по мазку, круг кисти, «Вернуть»');
+  const barsPic = () => { const c = U.canvas(800, 600), x = c.getContext('2d'); x.fillStyle = '#e8e4d8'; x.fillRect(0, 0, 800, 600); x.fillStyle = '#203040'; for (let i = 40; i < 800; i += 80) x.fillRect(i - 4, 0, 8, 600); x.fillStyle = '#d02020'; x.fillRect(60, 250, 90, 90); return c; };
+  const line = async (pts, id = 11, hold) => { ptr('pointerdown', pts[0][0], pts[0][1], id); for (let j = 1; j < pts.length; j++) for (let i = 1; i <= 8; i++) ptr('pointermove', pts[j - 1][0] + ((pts[j][0] - pts[j - 1][0]) * i) / 8, pts[j - 1][1] + ((pts[j][1] - pts[j - 1][1]) * i) / 8, id); if (!hold) { const p = pts[pts.length - 1]; ptr('pointerup', p[0], p[1], id); } await frame(); };
+  const shot = () => { A.renderNow(false); return U.clone($('#view')); };
+  // средняя разница двух картинок в прямоугольнике (доли кадра)
+  const area = (a, b, x0, y0, x1, y1) => { const X = Math.round(x0 * a.width), Y = Math.round(y0 * a.height), W = Math.round((x1 - x0) * a.width), H = Math.round((y1 - y0) * a.height), p = U.ctx(a).getImageData(X, Y, W, H).data, q = U.ctx(b).getImageData(X, Y, W, H).data; let s = 0; for (let i = 0; i < p.length; i++) s += Math.abs(p[i] - q[i]); return s / p.length; };
+  const undoN = async (n) => { for (let i = 0; i < n; i++) { click('#b-undo'); await frame(); } };
+  await test('Пластика: ↶ снимает по одному движению, а не весь инструмент; ↷ возвращает', async () => {
+    await A.openBlob(await pngOf(barsPic()), 'reshape', 'движения'); await settle(); click('[data-act="liqtool"][data-v="warp"]'); const n = () => E.doc.ops.reduce((s, o) => s + (o.type === 'liquify' ? o.strokes.length : 0), 0), P = [shot()];
+    for (const y of [0.2, 0.5, 0.8]) { await line([[0.4, y], [0.55, y]]); ok(!E.draft, 'движение сразу в истории'); P.push(shot()); }
+    ok(n() === 3 && E.doc.ops.length === 1, 'три движения в одном шаге пластики');
+    for (let i = 2; i >= 0; i--) { await undoN(1); ok(n() === i, `осталось ${n()} из ${i}`); ok(diff(shot(), P[i], 0).over === 0, 'картинка — как после движения ' + i); }
+    ok(E.tab === 'reshape', 'инструмент открыт'); click('#b-redo'); click('#b-redo'); ok(n() === 2 && diff(shot(), P[2], 0).over === 0, '↷');
+    click('#t-no'); ok(!E.doc.ops.length, '✕ убирает всё сделанное в инструменте');
+  });
+  await test('Пластика: «Вытолкнуть» уводит предмет за край кадра целиком; файл = экран, без швов', async () => {
+    withDoc((n) => { n.ops = []; }); tab('reshape'); click('[data-act="liqtool"][data-v="push"]'); input('[data-in="liqsize"]', 32); ok(E.liqK === 1, 'сила по умолчанию — полная');
+    await line([[0.13, 0.49], [-0.12, 0.49], [-0.3, 0.49]]); const v = shot(), d = U.ctx(v).getImageData(0, 0, v.width, v.height).data; let red = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 150 && d[i + 1] < 90) red++;
+    ok(!red, 'красного предмета больше нет: ' + red); ok(E.doc.ops[0].strokes.length === 1 && E.doc.ops[0].v === 2, 'один мазок');
+    const a = await decode((await A.exportNow({ format: 'png', tile: 200 })).blob), b = await decode((await A.exportNow({ format: 'png', tile: 4096 })).blob); ok(diff(a, b, 3).over === 0, 'без швов'); const s = U.canvas(v.width, v.height), x = s.getContext('2d'); x.drawImage(b, 0, 0, v.width, v.height); ok(diff(s, v, 60).over / (v.width * v.height * 3) < 0.01, 'файл = экран');
+  });
+  await test('Пластика: сила видна в результате — слабая сдвигает мало, 100 ведёт место ровно за пальцем', async () => {
+    const edge = async (k) => { withDoc((n) => { n.ops = []; }); click('[data-act="liqtool"][data-v="push"]'); input('[data-in="liqsize"]', 30); input('[data-in="liqk"]', k, true); await line([[0.55, 0.75], [0.6, 0.75]]); // полоса у x = 440 едет вправо на 40 px
+      const b = await decode((await A.exportNow({ format: 'png' })).blob); let s = 0, n = 0; for (let X = 405; X < 500; X++) if (px(b, X, 450)[0] < 110) { s += X; n++; } return s / n - 440; };
+    const r = [await edge(10), await edge(50), await edge(100)]; ok(r[0] >= 0 && r[0] < 6 && r[1] > r[0] + 6 && r[2] > r[1] + 10, 'сдвиг при силе 10, 50, 100: ' + r.map((v) => v.toFixed(1))); near(r[2], 40, 2, 'сила 100 — ровно за пальцем');
+  });
+  await test('Пластика: полоса «Вернуть» возвращает только закрашенное место, и в прошлые заходы тоже', async () => {
+    withDoc((n) => { n.ops = []; }); tab('reshape'); const o = shot(); click('[data-act="liqtool"][data-v="warp"]'); input('[data-in="liqsize"]', 20); input('[data-in="liqk"]', 100, true);
+    await line([[0.3, 0.2], [0.7, 0.35], [0.3, 0.5], [0.7, 0.65], [0.3, 0.8]]); const z = shot(); ok(area(o, z, 0.45, 0.3, 0.55, 0.7) > 8, 'зигзаг виден'); await A.toolOk(); tab('reshape');
+    click('#t-back'); ok(E.liqTool === 'restore' && $('#t-back').classList.contains('on'), '«Вернуть» внизу включает режим'); await line([[0.5, 0.1], [0.5, 0.9]]); await line([[0.5, 0.1], [0.5, 0.9]]); const r = shot();
+    ok(area(o, r, 0.47, 0.3, 0.53, 0.7) < 2.5, 'в полосе — как было: ' + area(o, r, 0.47, 0.3, 0.53, 0.7).toFixed(2)); ok(area(z, r, 0.2, 0.1, 0.36, 0.9) < 0.6, 'рядом — зигзаг: ' + area(z, r, 0.2, 0.1, 0.36, 0.9).toFixed(2));
+    await undoN(2); ok(diff(shot(), z, 0).over === 0, '↶ снял возврат'); click('#t-back'); ok(E.liqTool === 'warp', 'второе касание — прежний режим');
+  });
+  await test('Пластика: «Защита» — закрашенное не двигается; «Снять всю» не меняет сделанного', async () => {
+    withDoc((n) => { n.ops = []; }); const o = shot(); click('[data-act="liqtool"][data-v="freeze"]'); input('[data-in="liqsize"]', 40); await line([[0.55, 0.3], [0.55, 0.7]]);
+    click('[data-act="liqtool"][data-v="warp"]'); input('[data-in="liqsize"]', 40); await line([[0.55, 0.5], [0.7, 0.5]]); const f = shot(); ok(area(o, f, 0.52, 0.4, 0.58, 0.6) < 0.5, 'под защитой — на месте: ' + area(o, f, 0.52, 0.4, 0.58, 0.6).toFixed(2));
+    click('[data-act="liqtool"][data-v="freeze"]'); click('[data-act="liq-thaw-all"]'); ok(diff(shot(), f, 0).over === 0, 'картинка та же'); click('[data-act="liqtool"][data-v="warp"]'); await line([[0.55, 0.5], [0.7, 0.5]]); ok(area(o, shot(), 0.52, 0.4, 0.62, 0.6) > 3, 'после снятия — двигается'); A.toolNo();
+  });
+  await test('Пластика: «Защита» держит и после эффекта поверх; «Вернуть» — по всем заходам', async () => {
+    await A.openBlob(await pngOf(barsPic()), 'reshape', 'защита'); await settle(); click('[data-act="liqtool"][data-v="freeze"]'); input('[data-in="liqsize"]', 40); await line([[0.55, 0.3], [0.55, 0.7]]);
+    withDoc((n) => { n.ops.push({ id: 'gl', type: 'effect', fx: 'sepia', s: 0.5 }); }); const o = shot(); click('[data-act="liqtool"][data-v="push"]'); input('[data-in="liqsize"]', 40); await line([[0.55, 0.5], [0.75, 0.5]]); const f = shot();
+    ok(E.doc.ops.map((q) => q.type).join() === 'liquify,effect,liquify', 'новый шаг поверх эффекта'); ok(area(o, f, 0.52, 0.4, 0.58, 0.6) < 0.5, 'под защитой — на месте: ' + area(o, f, 0.52, 0.4, 0.58, 0.6).toFixed(2)); ok(area(o, f, 0.8, 0.45, 0.88, 0.55) > 2, 'рядом — двигается');
+    click('[data-act="liqtool"][data-v="freeze"]'); click('[data-act="liq-thaw-all"]'); ok(diff(shot(), f, 0).over === 0, '«Снять всю» сделанного не меняет'); click('[data-act="liqtool"][data-v="push"]'); await line([[0.55, 0.5], [0.7, 0.5]]); ok(area(f, shot(), 0.52, 0.4, 0.62, 0.6) > 3, 'после снятия — двигается'); A.toolNo();
+  });
+  await test('Пластика вырезки: предмет вытягивается за свою рамку, а не срезается по ней; файл = экран', async () => {
+    const c = U.canvas(800, 600), x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, 800, 600); x.fillStyle = '#2040d0'; x.fillRect(300, 200, 200, 200); await A.openBlob(await pngOf(c), 'cutout', 'вытянуть'); await settle();
+    const m = U.canvas(800, 600), y = m.getContext('2d'); y.fillStyle = '#fff'; y.fillRect(300, 200, 200, 200); const id = await PXAssets.addMask(m); withDoc((n) => { n.layers = [D.newLayer('cut', { mask: id, cx: 0.5, cy: 0.5, x: 0.5, y: 0.5, bw: 0.25, bh: 1 / 3, scale: 1, rot: 0 })]; });
+    E.sel = E.doc.layers[0].id; tab('reshape'); click('[data-act="liqtarget"][data-v="layer"]'); click('[data-act="liqtool"][data-v="push"]'); input('[data-in="liqsize"]', 20); input('[data-in="liqk"]', 100, true); await line([[0.6, 0.5], [0.75, 0.5]]);
+    const s = shot(), at = (q, u, v) => px(q, Math.round(u * q.width), Math.round(v * q.height)), blue = (p) => p[2] > 150 && p[0] < 90; ok(E.doc.layers[0].liq.strokes.length === 1, 'мазок слоя'); ok(blue(at(s, 0.7, 0.5)), 'за рамкой — предмет: ' + at(s, 0.7, 0.5)); ok(!blue(at(s, 0.7, 0.3)), 'выше кисти — ничего');
+    const { a, r } = await seamlessPng(); ok(r.over === 0, 'швы ' + r.over); ok(blue(at(a, 0.7, 0.5)) && !blue(at(a, 0.7, 0.3)), 'в файле — то же: ' + at(a, 0.7, 0.5)); await undoN(1); ok(!blue(at(shot(), 0.7, 0.5)), '↶'); A.toolNo();
+  });
+  await test('«Вернуть» не трогает сделанное в других инструментах: шаблон, быстрая правка, удаление и точка ретуши', async () => {
+    await A.openBlob(await pngOf(barsPic()), 'adjust', 'чужое'); await settle(); const strip = [0.47, 0.2, 0.53, 0.8], full = { type: 'color', color: '#20a0ff' }, go = async () => { click('#t-back'); input('[data-in="backsize"]', 18); input('[data-in="backk"]', 100); await line([[0.5, 0.05], [0.5, 0.95]]); };
+    withDoc((n) => { n.color.adj = { exposure: -0.3 }; n.layers = [D.newLayer('text', { text: 'МОЙ ТЕКСТ', x: 0.5, y: 0.5, size: 0.2, fill: full })]; n.ops = [{ id: 'e', type: 'effect', fx: 'sepia', s: 0.6 }]; }); const mine = shot();
+    for (const t of ['templates', 'quick']) { tab(t); await go(); ok(/Возвращать пока нечего/.test($('#toast').textContent) && diff(shot(), mine, 0).over === 0, t + ': своё не тронуто'); A.toolNo(); }
+    tab('templates'); await A.applyTemplate(PXTemplates.LIST.find((q) => q.rec.color && q.rec.color.filter).id); withDoc((n) => { n.frame = { type: 'none', pct: 0.04, color: '#ffffff' }; }); const tpl = shot(); await go(); const b = shot();
+    ok(area(mine, tpl, ...strip) > 2, 'шаблон виден'); ok(area(mine, b, ...strip) < 1, 'в полосе — как до шаблона, свои правки на месте: ' + area(mine, b, ...strip).toFixed(2)); ok(area(tpl, b, 0.1, 0.1, 0.38, 0.9) < 0.3, 'рядом — шаблон'); A.toolNo();
+    ok(diff(shot(), mine, 0).over === 0, '✕ — как было'); tab('quick'); withDoc((n) => { n.color.quick = { vivid: 0.9, bright: 0.8 }; }); const q = shot(); ok(area(mine, q, ...strip) > 2, 'быстрая правка видна'); await go(); ok(area(mine, shot(), ...strip) < 1, 'быстрая правка: в полосе — как до неё: ' + area(mine, shot(), ...strip).toFixed(2)); A.toolNo();
+    ok(PXRender.skips({ skip: ['erase'] }, { type: 'erase' }) && !PXRender.skips({ skip: ['erase'] }, { type: 'erase', by: 'retouch' }) && PXRender.skips({ skip: ['spot'] }, { type: 'erase', by: 'retouch' }) && !PXRender.skips({ skip: ['retouch'] }, { type: 'retouch', quick: true }), 'удаление и ретушь — порознь');
+    withDoc((n) => { n.layers = [0.3, 0.7].map((y) => D.newLayer('shape', { shape: 'rect', x: 0.5, y, w: 0.9, h: 0.2, scale: 1, rot: 0, fill: full })); }); const s = shot(); tab('shapes'); await go(); await A.toolOk(); withDoc((n) => { n.layers = [D.newLayer('group', { children: n.layers })]; }); tab('back'); ok(!$('[data-act="back-clear"]').disabled, 'возврат внутри группы виден'); click('[data-act="back-clear"]'); ok(diff(shot(), s, 0).over === 0, 'и убирается'); A.toolNo();
+  });
+  await test('Пластика: второй палец отменяет начатый мазок и меняет масштаб; кисть на экране того же размера', async () => {
+    await A.openBlob(await pngOf(barsPic()), 'reshape', 'зум'); await settle(); click('[data-act="liqtool"][data-v="warp"]'); const o = shot(), h = E.hist.i;
+    ptr('pointerdown', 0.4, 0.5, 11); ptr('pointermove', 0.45, 0.5, 11); ptr('pointerdown', 0.6, 0.5, 12); ptr('pointermove', 0.8, 0.5, 12); ptr('pointerup', 0.8, 0.5, 12); ptr('pointerup', 0.45, 0.5, 11); await frame();
+    ok(!E.draft && E.hist.i === h && diff(shot(), o, 0).over === 0, 'фото не тронуто'); const z = E.view.z; ok(z > 1.3, 'масштаб ' + z); await line([[0.5, 0.5], [0.52, 0.5]]); const r = E.doc.ops[0].strokes[0].r; E.view = { z: 1, x: 0, y: 0 }; await line([[0.5, 0.5], [0.52, 0.5]]);
+    near((E.doc.ops[0].strokes[1].r / r) / z, 1, 0.01, 'радиус в пикселях фото меньше во столько же раз'); A.toolNo();
+  });
+  await test('Круг кисти: в каждом инструменте с кистью виден под пальцем, верного размера, и прячется после', async () => {
+    await A.openBlob(await pngOf(barsPic()), 'reshape', 'круг'); await settle(); const ring = $('#ring'), on = () => ring.classList.contains('on'); tab(null);
+    withDoc((n) => { n.ops = [{ id: 'gl', type: 'effect', fx: 'glow', s: 0.5 }]; }); const show = $('#ringt'), lay = E.P;
+    for (const [t, prep, size, k] of [
+      ['reshape', () => click('[data-act="liqtool"][data-v="warp"]'), () => E.liqSize, 'liqk'], ['erase', () => click('[data-act="rmmode"][data-v="brush"]'), () => E.eraseSize], ['erase', () => { click('[data-act="rmmode"][data-v="mosaic"]'); click('[data-act="mosshape"][data-v="brush"]'); }, () => E.eraseSize],
+      ['draw', () => click('[data-act="bkind"][data-v="brush"]'), () => E.brush.size, 'bop'], ['effects', () => click('[data-act="effmask"]'), () => E.effBrush], ['retouch', () => { click('[data-act="rtseg"][data-v="brush"]'); click('[data-act="rtbm"][data-v="smooth"]'); }, () => E.rtBrush.size, 'rt:bk'],
+      ['cutout', () => click('[data-act="cuttool"][data-v="add"]'), () => E.cut.size], ['back', () => {}, () => E.backSize, 'backk'],
+    ]) {
+      tab(t); await waitFor(() => $('#busy').hidden, 20000, t + ': открыт'); if (t === 'effects') { E.effDraft = 'gl'; A.renderPanel(); } prep(); await frame(); ok($('#stage').classList.contains('brush'), t + ': кисть'); await line([[0.4, 0.3], [0.45, 0.3]], 11, true);
+      const w = parseFloat(ring.style.width) - 12, want = size() * (t === 'retouch' ? 1.2 : 1) * Math.max($('#wrap').offsetWidth, $('#wrap').offsetHeight); ok(on(), t + ': круг под пальцем'); near(w, want, 2, `${t}: диаметр`);
+      ptr('pointerup', 0.45, 0.3, 11); await waitFor(() => !on(), 3000, t + ': круг спрятан');
+      if (k) { input(`[data-in="${k}"]`, 40); await waitFor(() => on() && show.classList.contains('on'), 1500, t + ': показ при ползунке'); ok(/Размер \d+ · (Сила|Непрозрачность) 40/.test(show.textContent), t + ': подпись ' + show.textContent); $(`[data-in="${k}"]`).dispatchEvent(new Event('change', { bubbles: true })); await waitFor(() => !on(), 3000, t + ': показ закончен'); }
+      if (t === 'cutout') E.cut = null; A.toolNo(); await frame();
+    }
+    tab('filters'); ok(!$('#stage').classList.contains('brush'), 'без кисти круга нет'); A.toolNo(); void lay;
+  });
+  await test('↶ по одному мазку: рисунок, мозаика, ретушь, маска эффекта, вырезка, закраска для удаления', async () => {
+    await A.openBlob(await pngOf(barsPic()), 'draw', 'мазки'); await settle(); const Y = [0.2, 0.5, 0.8];
+    const count = async (name, n) => { const P = [shot()]; for (const y of Y) { await line([[0.3, y], [0.7, y]]); P.push(shot()); } ok(n() === 3, `${name}: мазков ${n()}`); for (let i = 2; i >= 0; i--) { await undoN(1); ok(n() === i, `${name}: после ↶ ${n()}, а не ${i}`); ok(diff(shot(), P[i], 0).over === 0, name + ': картинка'); } };
+    await count('рисунок', () => (E.doc.layers[0] ? E.doc.layers[0].strokes.length : 0)); A.toolNo();
+    tab('erase'); click('[data-act="rmmode"][data-v="mosaic"]'); click('[data-act="mosshape"][data-v="brush"]'); await count('мозаика', () => (E.doc.ops[0] ? E.doc.ops[0].mask.strokes.length : 0)); click('[data-act="rmmode"][data-v="brush"]'); await count('закраска', () => E.erase.length); A.toolNo();
+    tab('retouch'); await waitFor(() => $('#busy').hidden, 20000, 'ретушь открыта'); click('[data-act="rtseg"][data-v="brush"]'); click('[data-act="rtbm"][data-v="tan"]'); await count('ретушь', () => { const o = E.doc.ops.find((q) => q.type === 'retouch'); return o ? o.strokes.length : 0; }); A.toolNo();
+    withDoc((n) => { n.ops = [{ id: 'gl', type: 'effect', fx: 'glow', s: 0.8 }]; }); tab('effects'); E.effDraft = 'gl'; A.renderPanel(); click('[data-act="effmask"]'); await count('маска эффекта', () => (E.doc.ops[0].mask ? E.doc.ops[0].mask.strokes.length : 0)); A.toolNo();
+    withDoc((n) => { n.ops = []; }); tab('cutout'); click('[data-act="cuttool"][data-v="add"]'); const S = [0]; for (const y of Y) { await line([[0.3, y], [0.7, y]]); S.push(E.cut.area); } for (let i = 2; i >= 0; i--) { await undoN(1); near(E.cut.area, S[i], 1e-9, 'вырезка: площадь'); } click('#b-redo'); near(E.cut.area, S[1], 1e-9, 'вырезка ↷'); E.cut = null; A.toolNo();
+  });
+  await test('«Вернуть» в каждом инструменте: полоса — как до него, рядом — без изменений, файл без швов, один ↶', async () => {
+    await A.openBlob(await pngOf(barsPic()), 'filters', 'вернуть'); await settle(); const base = D.clone(E.doc);
+    const strip = [0.47, 0.2, 0.53, 0.8], side = [0.1, 0.1, 0.38, 0.9], full = { type: 'color', color: '#20a0ff' };
+    for (const [t, make] of [
+      ['filters', (n) => { n.color.filter = { id: 'bw', k: 1 }; }], ['adjust', (n) => { n.color.adj = { exposure: 0.5, temperature: 0.6 }; }], ['effects', (n) => { n.ops = [{ id: 'e', type: 'effect', fx: 'sepia', s: 1 }]; }],
+      ['retouch', (n) => { n.ops = [{ id: 'r', type: 'retouch', per: [], bodies: [], strokes: [{ m: 'tan', pts: [[0.05, 0.5], [0.95, 0.5]], w: 0.5, k: 1, c: '#c07840' }] }]; }], ['erase', (n) => { n.ops = [{ id: 'm', type: 'effect', fx: 'pixel', s: 0.7, tool: 'mosaic', mask: { mode: 'only', strokes: [{ pts: [[0.05, 0.5], [0.95, 0.5]], w: 0.6 }] } }]; }],
+      ['shapes', (n) => { n.layers = [D.newLayer('shape', { shape: 'rect', x: 0.5, y: 0.5, w: 0.9, h: 0.9, scale: 1, rot: 0.1, fill: full })]; }], ['draw', (n) => { n.layers = [D.newLayer('drawing', { strokes: [{ color: '#ff0080', size: 0.5, w: 0.5, mode: 'pen', op: 1, pts: [[0.1, 0.5], [0.9, 0.5]] }] })]; }],
+      ['back', (n) => { n.color.adj = { exposure: 0.4 }; n.ops = [{ id: 'e', type: 'effect', fx: 'sepia', s: 1 }]; n.layers = [D.newLayer('shape', { shape: 'rect', x: 0.5, y: 0.5, w: 0.9, h: 0.4, scale: 1, rot: 0, fill: full })]; }],
+    ]) {
+      tab(null); A.setDoc(D.clone(base)); const o = shot(); withDoc((n) => make(n)); const a = shot(); ok(area(o, a, ...strip) > 3, `${t}: правка видна (${area(o, a, ...strip).toFixed(1)})`); const h = E.hist.i;
+      tab(t); await waitFor(() => $('#busy').hidden, 20000, t + ': открыт'); if (t !== 'back') { click('#t-back'); ok(E.back, t + ': режим'); } input('[data-in="backsize"]', 18); input('[data-in="backk"]', 100); await line([[0.5, 0.05], [0.5, 0.95]]); const b = shot();
+      ok(area(o, b, ...strip) < 1, `${t}: в полосе — как было (${area(o, b, ...strip).toFixed(2)})`); ok(area(a, b, ...side) < 0.3, `${t}: рядом не тронуто (${area(a, b, ...side).toFixed(2)})`); ok(E.hist.i === h + 1, t + ': один шаг истории');
+      const { r } = await seamlessPng(); ok(r.over === 0, `${t}: швы ${r.over}, макс ${r.mx}`); await undoN(1); ok(diff(shot(), a, 0).over === 0, t + ': ↶'); click('#b-redo'); click('[data-act="back-clear"]'); ok(diff(shot(), a, 0).over === 0, t + ': «Убрать все возвраты»'); A.toolOk(); await waitFor(() => E.tab === null, 3000, 'сетка');
+    }
+    A.setDoc(D.clone(base)); tab('filters'); click('#t-back'); await line([[0.5, 0.1], [0.5, 0.9]]); ok(/Возвращать пока нечего/.test($('#toast').textContent) && !E.draft, 'нечего возвращать — подсказка'); A.toolNo();
+  });
+  await test('↶ идёт по порядку: закраска для удаления, «Вернуть» поверх неё; пустое касание шагом не становится', async () => {
+    await A.openBlob(await pngOf(barsPic()), 'erase', 'порядок'); await settle(); click('[data-act="rmmode"][data-v="patch"]'); await line([[0.5, 0.5], [0.5, 0.5]]); ok($('#b-undo').disabled, 'касание без обводки ничего не меняет');
+    click('[data-act="rmmode"][data-v="brush"]'); await line([[0.2, 0.2], [0.3, 0.2]]); click('[data-act="erase-do"]'); await waitFor(() => E.doc.ops.length === 1 && $('#busy').hidden, 20000, 'удалено');
+    for (const y of [0.4, 0.5, 0.6]) await line([[0.2, y], [0.8, y]]);
+    click('#t-back'); await line([[0.25, 0.1], [0.25, 0.3]]); const st = () => E.doc.ops.map((o) => o.type).join() + E.erase.length; ok(st() === 'erase,back3', st());
+    const go = (b, want) => { click(b); ok(st() === want, `${b}: ${st()} вместо ${want}`); };
+    go('#b-undo', 'erase3'); go('#b-undo', 'erase2'); go('#b-redo', 'erase3'); go('#b-redo', 'erase,back3'); go('#b-undo', 'erase3'); go('#b-undo', 'erase2'); go('#b-undo', 'erase1'); go('#b-undo', 'erase0'); go('#b-undo', '0');
+    click('#t-no'); await settle();
+  });
+  await test('«Вернуть»: слабая сила возвращает частично; новый мазок ретуши ложится поверх возврата; проект помнит возвраты', async () => {
+    withDoc((n) => { n.color.filter = { id: 'bw', k: 1 }; }); tab('filters'); const a = shot(); click('#t-back'); input('[data-in="backsize"]', 20); input('[data-in="backk"]', 50); await line([[0.13, 0.3], [0.13, 0.7]]); const b = shot(); withDoc((n) => { delete n.color.back; n.color.filter = { id: 'none', k: 1 }; }); const o = shot(), at = (c) => px(c, Math.round(c.width * 0.13), Math.round(c.height / 2))[1]; near(at(b), (at(o) + at(a)) / 2, 12, 'середина между'); A.toolNo();
+    withDoc((n) => { n.color.filter = { id: 'none', k: 1 }; n.ops = []; }); tab('retouch'); await waitFor(() => $('#busy').hidden, 20000, 'ретушь открыта'); click('[data-act="rtseg"][data-v="brush"]'); click('[data-act="rtbm"][data-v="tan"]'); input('[data-in="rt:bsize"]', 40); await line([[0.2, 0.5], [0.8, 0.5]]); click('#t-back'); await line([[0.5, 0.2], [0.5, 0.8]]); const r = shot(); click('[data-act="back-off"]'); await line([[0.4, 0.5], [0.6, 0.5]]);
+    ok(E.doc.ops.map((q) => q.type + (q.more ? '+' : '')).join() === 'retouch,back,retouch+', E.doc.ops.map((q) => q.type).join()); ok(area(r, shot(), 0.48, 0.45, 0.52, 0.55) > 2, 'мазок виден на возвращённом месте');
+    const c = shot(); await A.saveProject(); const id = E.proj.id; A.closeEditor(); await A.openProject(id); await settle(); ok(diff(shot(), c, 1).over === 0, 'после открытия — то же'); await undoN(1); ok(E.doc.ops.length === 2, '↶ после открытия — по мазку'); A.closeEditor(); await PXDB.deleteProject(id);
+  });
+  await test('История: мазки хранятся один раз (200 шагов — не 200 копий), записи прошлых версий открываются', () => {
+    const mk = (n) => ({ ops: [{ id: 'a', type: 'liquify', v: 2, strokes: Array.from({ length: n }, (_, i) => ({ tool: 'warp', pts: Array.from({ length: 60 }, (q, j) => [i / 100, j / 60]), r: 0.1, k: 1, v: 2 })) }], layers: [], color: {} });
+    const h = new D.History(mk(0)); for (let i = 1; i <= 150; i++) h.push(mk(i)); const s = JSON.stringify(h.toJSON()), one = JSON.stringify(mk(150)).length; ok(s.length < one * 1.6, `вся история ${s.length}, один документ ${one}`);
+    const g = D.History.from(JSON.parse(s)); ok(JSON.stringify(g.current().ops) === JSON.stringify(mk(150).ops), 'прочитана'); for (let i = 0; i < 100; i++) g.undo(); ok(g.current().ops[0].strokes.length === 50, '100 шагов назад');
+    const old = D.History.from({ stack: [JSON.stringify(mk(1)), JSON.stringify(mk(2))], i: 1 }); ok(old.current().ops[0].strokes.length === 2 && old.undo().ops[0].strokes.length === 1, 'старая запись');
   });
   /* ===== Этап 6: вырезка, фон, наложение, фигуры ===== */
   section('Этап 6: вырезка, фон, наложение, фигуры');
@@ -1401,8 +1619,8 @@
   await test('Вырезка «Авто»: человек выделяется сам, ✓ — слой с человеком', async () => {
     await A.openBlob(await pngOf(circlePic()), 'cutout', 'вырезка авто'); await settle(); fakePerson((x, w, h) => { x.beginPath(); x.arc(w / 2, h / 2, w * 150 / 800, 0, 7); x.fill(); });
     click('[data-act="cuttool"][data-v="auto"]'); const want = Math.PI * 150 * 150 / (800 * 600); await waitFor(() => E.cut.area > 0, 5000, 'выделение');
-    ok(Math.abs(E.cut.area - want) / want < 0.05, `площадь ${E.cut.area.toFixed(4)} ≈ ${want.toFixed(4)}`); ok(/↶ Мазок/.test($('[data-act="cut-undo"]').textContent), 'кнопка отмены подписана');
-    click('[data-act="cut-undo"]'); ok(E.cut.area === 0, '↶ вернул пустое выделение'); click('[data-act="cuttool"][data-v="auto"]'); await waitFor(() => E.cut.area > 0, 5000, 'выделение снова');
+    ok(Math.abs(E.cut.area - want) / want < 0.05, `площадь ${E.cut.area.toFixed(4)} ≈ ${want.toFixed(4)}`); 
+    click('#b-undo'); ok(E.cut.area === 0, '↶ вернул пустое выделение'); click('[data-act="cuttool"][data-v="auto"]'); await waitFor(() => E.cut.area > 0, 5000, 'выделение снова');
     await A.toolOk(); const l = E.doc.layers.find((x) => x.kind === 'cut'); ok(l && Math.abs(l.cx - 0.5) < 0.01 && Math.abs(l.bw - 0.375) < 0.02, 'слой вырезки'); E.an.personMask = null;
   });
   await test('Вырезка: «Быстро» выделяет объект по цвету, ✓ — новый слой, PNG только с объектом', async () => {
@@ -1410,7 +1628,7 @@
     ptr('pointerdown', 0.5, 0.5, 3); ptr('pointerup', 0.5, 0.5, 3);
     const want = Math.PI * 150 * 150 / (800 * 600); ok(Math.abs(E.cut.area - want) / want < 0.05, `площадь ${E.cut.area.toFixed(4)} ≈ ${want.toFixed(4)}`);
     click('[data-act="cuttool"][data-v="sub"]'); input('[data-in="cutsize"]', 10); ptr('pointerdown', 0.5, 0.5, 3); ptr('pointermove', 0.52, 0.5, 3); ptr('pointerup', 0.52, 0.5, 3);
-    ok(E.cut.area < want * 0.99, 'ластик убрал часть'); click('[data-act="cut-undo"]'); ok(Math.abs(E.cut.area - want) / want < 0.05, '↶ вернул');
+    ok(E.cut.area < want * 0.99, 'ластик убрал часть'); click('#b-undo'); ok(Math.abs(E.cut.area - want) / want < 0.05, '↶ вернул');
     click('[data-act="cutcheck"]'); ok(E.cut.checker, 'шахматка');
     input('[data-in="cutfe"]', 30); ok(E.cut.feather > 0, 'растушёвка');
     click('[data-act="cut-png"]'); await waitFor(() => $('#sv-share'), 15000, 'PNG');
@@ -1515,7 +1733,7 @@
     const { b, r } = await seamless(); ok(r.over === 0, 'без швов: ' + r.over);
     let dark = -1; for (let X = 380; X < 520; X++) if (px(b, X, 300)[0] < 60) dark = X; ok(dark > 425, 'линия на слое сдвинута: ' + dark);
     ok(px(b, 400, 150)[0] < 60, 'вне кисти — на месте'); ok(px(b, 20, 300)[2] > 150, 'фото под слоем не тронуто');
-    click('[data-act="liq-undo"]'); ok(!E.doc.layers[0].liq.strokes.length, '↶ штрих');
+    click('#b-undo'); ok(!E.doc.layers[0].liq, '↶ штрих');
     A.toolNo();
   });
   await test('Проект: наложенные фото и вырезки сохраняются и восстанавливаются', async () => {
@@ -1538,7 +1756,7 @@
     tab('erase');
     for (const m of ['brush', 'wand', 'spot', 'stamp', 'patch', 'mosaic']) { click(`[data-act="rmmode"][data-v="${m}"]`); ok(E.rmMode === m && $('#panel').innerHTML.length > 50, m); }
     click('[data-act="rmmode"][data-v="brush"]');
-    tab('reshape'); ok($$('#panel [data-act="liqtool"]').length === 6, 'шесть инструментов пластики'); A.toolNo();
+    tab('reshape'); ok($$('#panel [data-act="liqtool"]').length === 8, 'восемь режимов пластики'); A.toolNo();
   });
   /* ===== Перепроверка A4: полное разрешение (удаление, вырезка, текстуры фона, наложенные фото) и мелочи панелей ===== */
   section('Перепроверка A4: полное разрешение (удаление, вырезка, текстуры фона, наложенные фото) и мелочи панелей');
@@ -1828,7 +2046,7 @@
     await A.openBlob(await pngOf(stripesPic(800, 600, false)), 'erase', 'мозаика-стиль'); await settle();
     click('[data-act="rmmode"][data-v="mosaic"]'); click('[data-act="mosshape"][data-v="brush"]'); click('[data-act="mosstyle"][data-v="pixel"]');
     ptr('pointerdown', 0.2, 0.3, 3); ptr('pointermove', 0.3, 0.3, 3); ptr('pointerup', 0.3, 0.3, 3);
-    const mos = () => E.draft.ops.filter((o) => o.tool === 'mosaic'), s0 = mos()[0].s;
+    const mos = () => E.doc.ops.filter((o) => o.tool === 'mosaic'), s0 = mos()[0].s;
     click('[data-act="mosstyle"][data-v="crystal"]'); input('[data-in="mos"]', 90);
     ok(mos().length === 1 && mos()[0].fx === 'pixel' && mos()[0].s === s0, 'первый мазок остался «Пикселями» прежней крупности');
     ptr('pointerdown', 0.6, 0.7, 3); ptr('pointermove', 0.7, 0.7, 3); ptr('pointerup', 0.7, 0.7, 3);
@@ -2049,7 +2267,7 @@
     click('[data-act="bkind"][data-v="erase"]'); ptr('pointerdown', 0.5, 0.2, 1); ptr('pointermove', 0.5, 0.5, 1); ptr('pointermove', 0.5, 0.8, 1); ptr('pointerup', 0.5, 0.8, 1);
     const er = await decode((await A.exportNow({ format: 'png' })).blob); const p = px(er, 400, 300), q = px(base, 400, 300);
     ok(Math.abs(p[0] - q[0]) + Math.abs(p[1] - q[1]) + Math.abs(p[2] - q[2]) < 12, 'ластик стёр до фото ' + p + ' / ' + q); ok(diff(er, base, 20).over > 500, 'остальное на месте');
-    click('[data-act="stroke-undo"]'); ok(!E.doc.layers[0].strokes.some((s) => s.mode === 'erase'), '↶ убрал ластик'); click('[data-act="stroke-undo"]'); ok(!E.doc.layers.length, '↶ убрал штрих и пустой слой');
+    click('#b-undo'); ok(!E.doc.layers[0].strokes.some((s) => s.mode === 'erase'), '↶ убрал ластик'); click('#b-undo'); ok(!E.doc.layers.length, '↶ убрал штрих и пустой слой');
     click('[data-act="bkind"][data-v="brush"]'); click('[data-act="pick"][data-v="bcolor"]'); ok(E.pickColor === 'bcolor', 'пипетка');
     await settle(); const v = $('#view'), [gx, gy] = G.P3.apply(E.P.base, 40, 30); ptr('pointerdown', gx / v.width, gy / v.height, 1); ptr('pointerup', gx / v.width, gy / v.height, 1);
     const [r1, g1, b1] = U.hex2rgb(E.brush.color); ok(g1 > 150 && r1 < 60 && b1 < 130 && !E.pickColor, 'цвет с фото ' + E.brush.color); ok(!E.doc.layers.length, 'пипетка не рисует');
@@ -2063,30 +2281,30 @@
   await test('Эффект: превью, применить, стек, порядок, маска, удалить', async () => {
     tab('effects'); ok($$('#panel .sg[data-act="effcat"]').length === 9, 'категории (8 эффектов + «Фильтры»)');
     click('[data-act="effcat"][data-v="glitch"]'); await waitFor(() => $('#ethumbs canvas').width > 1, 5000, 'миниатюры эффектов');
-    click('[data-act="eff"][data-v="glitch"]'); ok(E.draft, 'черновик');
-    click('#b-save'); await sleep(50); ok(!E.draft && E.doc.ops.some((o) => o.fx === 'glitch'), 'сохранение применяет черновик');
+    click('[data-act="eff"][data-v="glitch"]'); input('[data-in="effp:s"]', 60); ok(E.draft && E.doc.ops.some((o) => o.fx === 'glitch'), 'эффект — шаг истории, ползунок под пальцем — черновик');
+    click('#b-save'); await sleep(50); ok(!E.draft && E.doc.ops.find((o) => o.fx === 'glitch').s === 0.6, 'сохранение применяет черновик');
     await waitFor(() => $('#sv-share') || /Ошибка/.test(($('#sv-info') || {}).textContent || ''), 15000, 'экспорт'); ok($('#sv-share'), $('#sv-info').textContent);
-    click('#sv-close');
+    click('#sv-close'); click('[data-act="effnew"]');
     click('[data-act="effcat"][data-v="art"]'); click('[data-act="eff"][data-v="sketch"]'); input('[data-in="effp:s"]', 30);
     ok(E.draft.ops.find((o) => o.fx === 'sketch').s === 0.3, 'сила');
-    click('[data-act="effcat"][data-v="mirror"]'); click('[data-act="eff"][data-v="kaleido"]'); ok(E.draft.ops.some((o) => o.fx === 'kaleido') && !E.draft.ops.some((o) => o.fx === 'sketch'), 'замена эффекта в выбранной ячейке');
+    click('[data-act="effcat"][data-v="mirror"]'); click('[data-act="eff"][data-v="kaleido"]'); ok(E.doc.ops.some((o) => o.fx === 'kaleido') && !E.doc.ops.some((o) => o.fx === 'sketch'), 'замена эффекта в выбранной ячейке');
     click('[data-act="effp"][data-v="a"]'); input('[data-in="effp:a"]', 8); ok(E.draft.ops.find((o) => o.fx === 'kaleido').p.a === 8, 'параметр');
-    click('[data-act="effmv"][data-v="-1"]'); const fx = E.draft.ops.filter((o) => o.type === 'effect').map((o) => o.fx); ok(fx[0] === 'kaleido' && fx[1] === 'glitch', 'порядок ' + fx);
+    click('[data-act="effmv"][data-v="-1"]'); const fx = E.doc.ops.filter((o) => o.type === 'effect').map((o) => o.fx); ok(fx[0] === 'kaleido' && fx[1] === 'glitch', 'порядок ' + fx);
     click('[data-act="effmask"]'); ok(E.effMaskOn && $('[data-act="effmm"][data-v="erase"]'), 'режим маски');
     click('[data-act="effmm"][data-v="erase"]'); ptr('pointerdown', 0.3, 0.5, 9); ptr('pointermove', 0.6, 0.5, 9); ptr('pointerup', 0.6, 0.5, 9);
-    const k = E.draft.ops.find((o) => o.fx === 'kaleido'); ok(k.mask.strokes[0].e === 1 && k.mask.strokes.length === 1 && k.mask.strokes[0].pts.length >= 2, 'штрих маски');
+    const k = E.doc.ops.find((o) => o.fx === 'kaleido'); ok(k.mask.strokes[0].e === 1 && k.mask.strokes.length === 1 && k.mask.strokes[0].pts.length >= 2, 'штрих маски');
     click('[data-act="effmask-off"]'); A.applyDraft();
     ok(E.doc.ops.filter((o) => o.type === 'effect').length === 2, 'два эффекта в стеке');
     click('[data-act="effsel"]'); click('[data-act="effdel"]'); A.applyDraft(); ok(E.doc.ops.filter((o) => o.type === 'effect').length === 1, 'удалён');
   });
   await test('Эффект: маска — режим кисти у каждого мазка, ↶ Мазок, панель без миниатюр', async () => {
     tab('effects'); click('[data-act="effcat"][data-v="retro"]'); click('#ethumbs [data-act="eff"]');
-    click('[data-act="effmask"]'); ok(E.effMaskOn && !$('#ethumbs') && $('[data-act="effmask-undo"]').disabled, 'режим маски: без миниатюр, ↶ пока нечего отменять');
+    click('[data-act="effmask"]'); ok(E.effMaskOn && !$('#ethumbs'), 'режим маски: без миниатюр');
     ok(/эффект будет там/.test($('#panel .note').textContent), 'подсказка в панели');
     click('[data-act="effmm"][data-v="only"]'); ptr('pointerdown', 0.2, 0.4, 9); ptr('pointermove', 0.5, 0.4, 9); ptr('pointerup', 0.5, 0.4, 9);
     click('[data-act="effmm"][data-v="erase"]'); ptr('pointerdown', 0.3, 0.4, 9); ptr('pointermove', 0.4, 0.4, 9); ptr('pointerup', 0.4, 0.4, 9);
     let m = A.cur().ops.find((o) => o.id === E.effDraft).mask; ok(m.strokes.length === 2 && m.strokes[0].e === 0 && m.strokes[1].e === 1, 'первый мазок остался «только здесь»');
-    click('[data-act="effmask-undo"]'); m = A.cur().ops.find((o) => o.id === E.effDraft).mask; ok(m.strokes.length === 1 && m.strokes[0].e === 0, '↶ убрал последний мазок');
+    click('#b-undo'); m = A.cur().ops.find((o) => o.id === E.effDraft).mask; ok(m.strokes.length === 1 && m.strokes[0].e === 0, '↶ убрал последний мазок');
     click('[data-act="effmask-off"]'); ok($('#ethumbs'), 'миниатюры вернулись'); click('#t-no');
   });
   await test('Эффекты: лента — «Нет», избранное долгим нажатием, «✎ Править», миниатюры не пустеют при перерисовке', async () => {
@@ -2108,7 +2326,7 @@
     await A.openBlob(await pngOf(stripesPic(400, 400, false)), 'frame', 'рамка'); await settle();
     tab('frame'); click('[data-act="ftype"][data-v="polaroid"]'); input('[data-in="fpct"]', 8); A.applyDraft();
     ok(E.doc.frame.type === 'polaroid'); const ex = await A.exportNow({ format: 'jpeg' }); ok(ex.height > ex.width, 'полароид вытянут вниз');
-    click('[data-act="ftype"][data-v="none"]'); A.cancelDraftUI(); ok(E.doc.frame.type === 'polaroid', 'отмена черновика');
+    click('[data-act="ftype"][data-v="none"]'); ok(E.doc.frame.type === 'none', 'без рамки'); click('#b-undo'); ok(E.doc.frame.type === 'polaroid', '↶ вернул рамку');
   });
   await test('Сравнение (удержание) и шторка', async () => {
     const b = $('#b-cmp'); b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); ok(E.cmp); b.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); ok(!E.cmp);
@@ -2150,13 +2368,13 @@
     await PXDB.deleteProject(id); await PXDB.deleteProject(id2); await A.refreshProjects(); ok(!$(`#pj-grid [data-open="${id}"]`), 'удалён');
     click('#pj-close'); ok(!$('#home').classList.contains('hidden'));
   });
-  await test('Проекты: «Не сохранять» возвращает сохранённое — и на пределе 120 шагов', async () => {
+  await test('Проекты: «Не сохранять» возвращает сохранённое — и на пределе 200 шагов', async () => {
     await A.openBlob(await jpeg(400, 300), 'adjust', 'возврат'); await settle();
-    for (let i = 1; i <= 125; i++) withDoc((n) => { n.color.adj.brightness = i / 1000; });
+    for (let i = 1; i <= 205; i++) withDoc((n) => { n.color.adj.brightness = i / 1000; });
     await A.saveProject(); const id = E.proj.id; A.closeEditor();
     for (const lim of [true, false]) {
       await A.openProject(id); await settle(); const h0 = JSON.stringify(E.hist.toJSON()), b0 = E.doc.color.adj.brightness;
-      ok(!lim || E.hist.stack.length === 120, 'история на пределе');
+      ok(!lim || E.hist.stack.length === 200, 'история на пределе');
       if (!lim) click('#b-undo'); // правка из середины истории
       withDoc((n) => { n.color.adj.contrast = 0.8; });
       click('#b-close'); click('[data-x="drop"]'); await waitFor(() => !E.src, 5000, 'закрыт');
@@ -2179,6 +2397,24 @@
       click('[data-x="quit"]'); await waitFor(() => !E.src, 5000, 'вышли без черновика');
     } finally { PXDB.putProject = put; }
     ok(!(await PXDB.getProject(id)), 'черновик убран');
+  });
+  await test('✕ и «Слои» не выбрасывают неподтверждённое; закрылось приложение — оно возвращается с проектом', async () => {
+    await A.openBlob(await jpeg(400, 300), 'adjust', 'неподтверждённое'); await settle(); const id = E.proj.id, draft = (v) => { E.draft = D.clone(E.doc); E.draft.color.adj.contrast = v; }, con = () => E.doc.color.adj.contrast;
+    draft(0.3); click('#b-layers'); ok(con() === 0.3, '«Слои» применяют'); click('#sheet-bg');
+    draft(0.5); click('#b-close'); click('[data-x="cancel"]'); ok(E.draft && E.draft.color.adj.contrast === 0.5, '«Отмена» ничего не трогает');
+    click('#b-close'); click('[data-x="save"]'); await waitFor(() => !E.src, 5000, 'закрыт'); await A.openProject(id); await settle(); ok(con() === 0.5, 'сохранено с черновиком');
+    draft(0.7); await A.saveProject(); A.closeEditor(); await A.openProject(id); await settle(); ok(con() === 0.7 && /не успели подтвердить/.test(toastText()), 'вернулось'); click('#b-undo'); ok(con() === 0.5, '↶ убирает');
+    draft(0.9); click('#b-close'); click('[data-x="drop"]'); await waitFor(() => !E.src, 5000, 'закрыт'); await A.openProject(id); await settle(); ok(con() === 0.7, '«Не сохранять» — как было при открытии: ' + con()); A.closeEditor(); await PXDB.deleteProject(id);
+  });
+  await test('База браузера: потерянное соединение открывается заново, а не помогло — «перезапустите приложение», а не «нет места»', async () => {
+    await A.openBlob(await jpeg(400, 300), 'adjust', 'связь'); await settle(); const id = E.proj.id, T = IDBDatabase.prototype, real = T.transaction; let n = 0, bad = 1;
+    T.transaction = function (...a) { if (n++ < bad) throw new DOMException('The database connection is closing.', 'InvalidStateError'); return real.apply(this, a); };
+    try {
+      await A.saveProject(); ok(n === 2, 'повторено один раз'); n = 0; bad = 1e9; withDoc((d) => { d.color.adj.contrast = 0.4; });
+      click('#b-close'); click('[data-x="save"]'); await waitFor(() => /Черновик не сохранён/.test($('#sheet').textContent), 5000, 'лист ошибки');
+      ok(/потеряна связь/.test($('#sheet').textContent) && /перезапустите/.test($('#sheet').textContent) && !/нет места/.test($('#sheet').textContent), $('#sheet').textContent);
+    } finally { T.transaction = real; }
+    A.closeEditor(); if (sheetOpen()) click('#sheet-bg'); ok((await PXDB.getProject(id)).id === id, 'после восстановления база работает'); await PXDB.deleteProject(id);
   });
   await test('Старые проекты и свои шаблоны (версия 1) выглядят как при сохранении; новые правки — по-новому', async () => {
     const D = PXDoc, F = PXFilters, v1 = (o) => { const d = D.newDoc(); d.v = 1; Object.assign(d.color, o); return JSON.stringify(d); }, h = (...s) => D.History.from({ stack: s, i: s.length - 1 });
@@ -2387,6 +2623,7 @@
     tab('filters'); click('[data-act="fcat"][data-v="dark"]'); click('[data-act="filter"][data-v="noir"]');
     ok(B.common.color.filter.id === 'noir', 'общие правки');
     await A.batchOpenItem(1); await settle(); ok(E.doc.color.filter.id === 'noir', 'на втором фото тот же фильтр');
+    tab('erase'); E.erase = [{ pts: [[0.5, 0.5]], w: 0.05 }]; await A.batchOpenItem(0); await settle(); ok(!E.erase.length && B.items[1].doc.ops.some((o) => o.type === 'erase'), 'закрашенное осталось на своём фото'); await A.batchOpenItem(1); await settle(); click('#b-undo'); await settle();
     click('#batch [data-v="one"]'); tab('adjust'); withDoc((n) => { n.color.adj.contrast = 0.4; }); ok(B.items[1].own, 'своя правка');
     await A.batchOpenItem(2); await settle(); ok(!E.doc.color.adj.contrast, 'у третьего нет');
     click('#batch [data-v="all"]'); await A.applyTemplate(PXTemplates.LIST[0].id); ok(JSON.stringify(B.common) === JSON.stringify(A.recipeFromDoc(E.doc)), 'шаблон стал общим');
@@ -2398,9 +2635,21 @@
     ok(B.items[1].doc.color.adj.contrast === 0.4, 'своя правка осталась');
     A.closeEditor(); ok(!E.batch && $('#batch').hidden);
   });
+  await test('Пакет: ↶ на другом фото снимает одну общую правку, а не все сразу', async () => {
+    const files = [await jpeg(300, 200), await jpeg(200, 300), await jpeg(240, 240)].map((b, i) => new File([b], 'u' + i + '.jpg', { type: 'image/jpeg' })), adj = () => Object.keys(E.doc.color.adj).join();
+    await A.openBatch(files); await settle(); await A.batchOpenItem(1); await settle(); await A.batchOpenItem(0); await settle();
+    for (const k of ['exposure', 'contrast', 'saturation']) withDoc((n) => { n.color.adj[k] = 0.3; });
+    for (const i of [1, 2]) { // открытое раньше и открытое впервые
+      const was = adj(), n = was.split(',').length; await A.batchOpenItem(i); await settle(); ok(adj() === was, 'правки пришли: ' + adj());
+      click('#b-undo'); await settle(); ok(adj().split(',').length === n - 1, `фото ${i + 1}: одно ↶ — одна правка: ${was} → ${adj()}`);
+    }
+    await A.batchOpenItem(0); await settle(); ok(adj() === 'exposure', 'на первом то же: ' + adj()); const len = E.hist.stack.length;
+    await A.batchOpenItem(1); await A.batchOpenItem(0); await settle(); ok(E.hist.stack.length === len, 'переходы между фото лишних шагов не добавляют');
+    A.closeEditor();
+  });
   await test('Пакет: открывается на сетке инструментов, миниатюры ленты показывают правки', async () => {
     const files = [await jpeg(600, 400), await jpeg(400, 600)].map((b, i) => new File([b], 'q' + i + '.jpg', { type: 'image/jpeg' }));
-    E.tab = 'filters'; await A.openBatch(files); await settle(); ok(E.tab === null && $$('#panel [data-tab]').length === 15, 'сетка инструментов');
+    E.tab = 'filters'; await A.openBatch(files); await settle(); ok(E.tab === null && $$('#panel [data-tab]').length === 16, 'сетка инструментов');
     const sat = () => $$('#batch canvas').map((c) => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += Math.abs(d[i] - d[i + 1]) + Math.abs(d[i + 1] - d[i + 2]); return s / (d.length / 4); });
     ok(sat().every((v) => v > 10), 'цветные миниатюры: ' + sat());
     tab('filters'); click('[data-act="fcat"][data-v="dark"]'); click('[data-act="filter"][data-v="noir"]');
@@ -2453,7 +2702,7 @@
     await A.openBatch(files); await settle();
     const calls = []; let plan = [];
     const def = (k, v) => Object.defineProperty(navigator, k, { value: v, configurable: true, writable: true });
-    def('canShare', () => true); def('share', (o) => { calls.push(o.files.length); const m = plan.shift(); return m ? Promise.reject(Object.assign(new Error(m), { name: m })) : Promise.resolve(); });
+    def('userAgent', IPHONE); def('canShare', () => true); def('share', (o) => { calls.push(o.files.length); const m = plan.shift(); return m ? Promise.reject(Object.assign(new Error(m), { name: m })) : Promise.resolve(); });
     const shareBtn = () => { const b = $('#bs-act [data-bb="share"]'); return b && !b.disabled ? b : null; };
     const start = async () => { click('#b-save'); click('[data-bs="all"]'); await waitFor(shareBtn, 20000, 'кнопка «Сохранить в «Фото»»'); };
     try {
@@ -2473,7 +2722,34 @@
       ok(calls.join() === '3,3,3,3,1,1,1', 'отдано: ' + calls.join()); click('#bs-act [data-bb="close"]');
       await start(); click('#bs-stop [data-bb="stop"]'); await waitFor(() => /Остановлено/.test($('#bs-info').textContent), 10000, 'остановлено');
       ok(/Сохранено 0 из 3/.test($('#bs-info').textContent) && !E.saving, 'после остановки — итог, сохранение не висит'); click('#bs-act [data-bb="close"]');
-    } finally { delete navigator.share; delete navigator.canShare; A.closeEditor(); }
+    } finally { delete navigator.share; delete navigator.canShare; delete navigator.userAgent; A.closeEditor(); }
+  });
+  await test('Пакет: плохое фото не мешает остальным — названо с причиной; на компьютере всё скачивается само; отказ «Поделиться» на iPhone — картинка, а не скачивание', async () => {
+    const files = []; for (let i = 0; i < 4; i++) files.push(new File([i === 1 ? new Blob(['не фото']) : await jpeg(300, 200)], 'z' + i + '.jpg', { type: 'image/jpeg' }));
+    await A.openBatch(files); await settle(); const B = E.batch; ok(B.items.length === 3 && /не открылись: 2 \(z1\.jpg\)/.test(toastText()), toastText()); B.items[2].name = 'z0.png';
+    B.items[1].blob = new File(['пропал'], 'z2.jpg', { type: 'image/jpeg' }); let err = null; try { await A.batchOpenItem(1); } catch (e) { err = e; } ok(err && /Фото 2 не открылось/.test(err.message) && B.cur === 0 && E.src, 'остались на прежнем фото');
+    const all = async (id = 'all') => { click('#b-save'); click(`[data-bs="${id}"]`); };
+    try {
+      await onDevice(WINDOWS, async (S) => {
+        await all(); await waitFor(() => $('#bs-act [data-bb="close"]'), 20000, 'итог'); const t = $('#sheet').textContent;
+        ok(S.down.join() === 'z0-pixa.jpg,z0-3-pixa.jpg' && !S.calls.length && S.held === 0, 'скачано: ' + S.down); ok(/Сохранено 2 из 3/.test(t) && /Не сохранены: фото 2\./.test(t) && /Фото 2 — .*не фото/.test(t), t);
+        B.items[1].blob = files[0]; click('#bs-act [data-bb="again"]'); await waitFor(() => /Готово: 1 фото/.test($('#bs-info').textContent), 20000, 'повтор — только неудавшееся'); ok(S.down.length === 3, 'ещё один файл'); click('#bs-act [data-bb="close"]');
+      });
+      await onDevice(IPHONE, async (S) => {
+        S.can = false; await all(); for (let i = 0; i < 4; i++) { const h = $('#bs-act').innerHTML; await waitFor(() => $('#bs-act [data-bb="share"]') && $('#bs-act').innerHTML !== h || i, 20000, 'кнопка'); if ($('#bs-act img')) break; click('#bs-act [data-bb="share"]'); await sleep(30); }
+        ok($('#bs-act img') && /палец на картинке/.test($('#bs-act').textContent) && !S.down.length, 'картинка для долгого касания, скачиваний нет'); click('#bs-act [data-bb="own"]'); await waitFor(() => /фото 2 из 3/.test($('#bs-act').textContent), 3000, 'следующее фото');
+        S.can = true; S.plan = ['hang', 'InvalidStateError', '', '']; click('#bs-act [data-bb="share"]'); document.dispatchEvent(new Event('visibilitychange')); click('#bs-act [data-bb="share"]'); await waitFor(() => /не отвечает/.test($('#bs-act').textContent), 3000, 'занято');
+        for (let i = 0; i < 2; i++) { click('#bs-act [data-bb="share"]'); await sleep(30); } await waitFor(() => /Готово: 3 фото/.test($('#bs-info').textContent), 5000, 'готово'); click('#bs-act [data-bb="close"]');
+      });
+    } finally { A.closeEditor(); }
+  });
+  await test('Коллаж: нечитаемые фото названы по номерам, остальные собраны; байты фото — своя копия', async () => {
+    const bad = new File(['не фото'], 'плохое.jpg', { type: 'image/jpeg' });
+    try {
+      ok(await CL.open([await colorFile('#f00'), bad, await colorFile('#0f0')], () => {}), 'открыт'); ok(CL.state.items.length === 2 && /не открылись: 2 \(плохое\.jpg\)/.test(toastText()), toastText());
+      ok(CL.state.items.every((it) => !(it.src.blob instanceof File)), 'своя копия байтов'); await CL.add([bad, await colorFile('#00f')]); ok(CL.state.items.length === 3 && /не открылись: 1/.test(toastText()), toastText());
+      CL.state.items[1].src.blob = bad; CL.state.items[1].src.ps = 0; let err = null; await onDevice(IPHONE, async () => { try { await CL.render(2048); } catch (e) { err = e; } }); ok(err && /фото 2 — /.test(err.message), 'сбой при сборке называет фото: ' + (err && err.message));
+    } finally { CL.close(); }
   });
 
   /* ===== Этап 8: ретушь (точки лица и фигуры записаны в tests/landmarks.json — модели не нужны) ===== */
@@ -2579,7 +2855,7 @@
     }
     const op = E.doc.ops.find((o) => o.type === 'retouch'); ok(op.strokes.map((s) => s.m).join() === 'smooth,wrinkle,teeth,erase', op.strokes.map((s) => s.m).join());
     ok(op.strokes[0].pts.length >= 3 && op.strokes[0].k > 0 && !('k' in op.strokes[3]), 'точки и сила'); ok(diff(base, snapV(), 6).over > 50, 'фото изменилось');
-    click('[data-act="rtbundo"]'); ok(E.doc.ops.find((o) => o.type === 'retouch').strokes.length === 3, '↶');
+    click('#b-undo'); ok(E.doc.ops.find((o) => o.type === 'retouch').strokes.length === 3, '↶');
     const ne = E.doc.ops.filter((o) => o.type === 'erase').length; click('[data-act="rtbm"][data-v="spot"]'); ptr('pointerdown', 0.4, 0.5, 1); ptr('pointerup', 0.4, 0.5, 1);
     await waitFor(() => E.doc.ops.filter((o) => o.type === 'erase').length === ne + 1 && $('#busy').hidden, 15000, 'прыщ');
     click('[data-act="rtbclear"]'); ok(!E.doc.ops.some((o) => o.type === 'retouch'), 'мазки стёрты');

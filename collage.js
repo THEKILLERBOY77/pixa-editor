@@ -152,7 +152,7 @@
     const GW = Math.max(1, Math.round(it.w * k)), GH = Math.max(1, Math.round(it.h * k)), sx = GW / it.w, sy = GH / it.h;
     const x0 = Math.max(0, Math.floor(R.x * sx)), y0 = Math.max(0, Math.floor(R.y * sy));
     const Rk = { x: x0, y: y0, w: Math.max(1, Math.min(GW, Math.ceil((R.x + R.w) * sx)) - x0), h: Math.max(1, Math.min(GH, Math.ceil((R.y + R.h) * sy)) - y0) };
-    const full = k > it.src.ps * 1.001 ? await it.src.full() : null;
+    const full = k > it.src.ps * 1.001 ? await fullOf(it) : null;
     try { return { c: await PX.collage.gradeRegion(it.src, it.color, full, k, Rk), x: Rk.x / sx, y: Rk.y / sy, w: Rk.w / sx, h: Rk.h / sy }; }
     finally { if (full) full.release(); }
   }
@@ -170,7 +170,7 @@
         pc.c.width = 0;
       } else if (R) {
         // без цвета: прямо из декодированного оригинала (с EXIF-поворотом) — одно масштабирование, без промежуточных копий
-        const full = Math.min(1, s) > it.src.ps * 1.001 ? await it.src.full() : null;
+        const full = Math.min(1, s) > it.src.ps * 1.001 ? await fullOf(it) : null;
         try {
           cellXf(x, q, cell, W, H, rr); x.translate((-it.w * s) / 2, (-it.h * s) / 2); x.scale(s, s);
           if (full) { x.transform(...full.m); x.drawImage(full.img, 0, 0); } else x.drawImage(it.prev, 0, 0, it.w, it.h);
@@ -300,12 +300,20 @@
   const redraw = () => { if (rq) return; rq = requestAnimationFrame(() => { rq = 0; draw($('#ccv'), 1100, true); fit(); }); };
   const redrawNow = () => { cancelAnimationFrame(rq); rq = 0; draw($('#ccv'), 1100, true); fit(); };
 
-  // Фото коллажа: исходник (файл + EXIF-поворот) и уменьшенная копия для экрана; полное разрешение — только при сохранении
+  // Полное разрешение ячейки; не прочиталось — ошибка называет номер фото
+  const fullOf = (it) => it.src.full().catch((e) => { throw new Error(`фото ${C.items.indexOf(it) + 1} — ${e.message}`); });
+  // Фото коллажа: исходник (своя копия байтов файла + EXIF-поворот) и уменьшенная копия для экрана; полное разрешение — только при сохранении
   async function loadItem(file) {
-    const s = await PXSource.load(file, { maxTex: 4096 });
+    const s = await PXSource.load(await PXSource.own(file), { maxTex: 4096 });
     const prev = U.fit(s.proxy, PREV); if (prev !== s.proxy) s.proxy.width = 0;
     s.proxy = prev; s.ps = Math.max(prev.width / s.w, prev.height / s.h); s.id = 'cell' + ++uid + ':' + Date.now();
     return { src: s, prev, w: s.w, h: s.h, color: { adj: {}, filter: { id: 'none', k: 1 } }, name: file.name || 'фото' };
+  }
+  // Добавить выбранные фото; какие не прочитались — называем по номерам и идём дальше
+  async function loadAll(files) {
+    const bad = [];
+    for (const [k, f] of files.entries()) if (C.items.length < MAXN) { try { C.items.push(await loadItem(f)); } catch (e) { console.warn(e); bad.push(`${k + 1} (${f.name || 'фото'})`); } }
+    if (bad.length && PX.toast) PX.toast(`Из выбранных не открылись: ${bad.join(', ')}. Коллаж — без них.`, 8000);
   }
   function pickFiles(multiple, cb) {
     const inp = $(multiple ? '#f-many' : '#f-one'), prev = inp.onchange;
@@ -320,7 +328,7 @@
     if (name === 'reset') { Object.assign(cell, { z: 1, dx: 0, dy: 0, rot: 0, flip: false }); C.items[cell.it].color = { adj: {}, filter: { id: 'none', k: 1 } }; }
     if (name === 'swap') C.swap = !C.swap;
     if (name === 'remove') { const it = cell.it; release(C.items[it]); C.items.splice(it, 1); C.cells.splice(ci, 1); C.cells.forEach((c) => { if (c.it > it) c.it--; }); C.sel = -1; C.swap = false; resetCells(); if (C.free) freeInit(); }
-    if (name === 'replace') return pickFiles(false, async ([f]) => { const it = await loadItem(f), old = C.items[cell.it]; it.color = old.color; release(old); C.items[cell.it] = it; Object.assign(cell, { z: 1, dx: 0, dy: 0 }); panel(); redraw(); });
+    if (name === 'replace') return pickFiles(false, async ([f]) => { let it; try { it = await loadItem(f); } catch (e) { return PX.toast && PX.toast(e.message, 5000); } const old = C.items[cell.it]; it.color = old.color; release(old); C.items[cell.it] = it; Object.assign(cell, { z: 1, dx: 0, dy: 0 }); panel(); redraw(); });
     panel(); redraw();
   }
   // закрыть экран коллажа и освободить картинки
@@ -333,14 +341,14 @@
   // «Далее»: собрать коллаж из исходников (с прогрессом) и отдать дальше; при ошибке экран коллажа остаётся
   async function done() {
     if (C.saving) return; C.saving = true;
-    const busy = PX.collage.busy || (() => {}), t = 'Собираю коллаж…';
+    const busy = PX.collage.busy || (() => {}), t = 'Собираю коллаж…', sleep = PX.collage.wake ? PX.collage.wake() : () => {}; // экран не гаснет
     let out = null, ok = false;
     try {
       busy(true, t, 0); await new Promise((r) => requestAnimationFrame(() => r()));
       out = await render(C.size, (p) => busy(true, t, p));
     } catch (e) { console.error(e); if (PX.toast) PX.toast('Не удалось собрать коллаж: ' + (e && e.message ? e.message : e), 5000); }
     finally { busy(false); }
-    try { ok = !!out && (C.onDone ? (await C.onDone(out)) !== false : true); } finally { C.saving = false; }
+    try { ok = !!out && (C.onDone ? (await C.onDone(out)) !== false : true); } finally { C.saving = false; sleep(); }
     if (ok) close();
   }
 
@@ -432,15 +440,15 @@
     async open(files, onDone) {
       for (const it of C.items) release(it);
       Object.assign(C, { onDone, sel: -1, li: 0, free: false, items: [], cells: [], fr: [], order: [], tab: 'layout', swap: false, ctool: 'move', fcatIt: null, bg: { t: 'color', c: '#ffffff' } });
-      for (const f of Array.from(files).slice(0, MAXN)) C.items.push(await loadItem(f));
-      if (C.items.length < 1) return false;
       if (files.length > MAXN && PX.toast) PX.toast(`В коллаже до ${MAXN} фото — взяты первые ${MAXN}`);
+      await loadAll(Array.from(files).slice(0, MAXN));
+      if (C.items.length < 1) return false;
       resetCells();
       $('#collage').classList.remove('hidden');
       bind(); panel(); redrawNow();
       return true;
     },
-    async add(files) { for (const f of files) if (C.items.length < MAXN) C.items.push(await loadItem(f)); resetCells(); panel(); redrawNow(); },
+    async add(files) { await loadAll(files); resetCells(); panel(); redrawNow(); },
     addMore() { pickFiles(true, (fs) => PX.collage.add(fs)); },
     panel, act,
   };

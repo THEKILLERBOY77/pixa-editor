@@ -5,7 +5,16 @@ const { makeJpeg, withOrientation, fixture, watchErrors, openPhoto, saveAndGetSi
 test.beforeEach(async ({ page }) => { await page.addInitScript(IOS_LIMITS); });
 const go = (page) => page.goto('index.html?nosw');
 
-test('открыть фото, фильтр, настройка, сохранить (скачивание)', async ({ page }) => {
+// «Поделиться» iPhone: отвечает по списку plan ('' — сохранено, 'hang' — молчит, иначе имя ошибки) и помнит, что отдали и было ли касание
+const SHARE = () => {
+  const S = window.__share = { plan: [], got: [] };
+  navigator.canShare = () => true;
+  navigator.share = (o) => { S.got.push({ name: o.files[0].name, size: o.files[0].size, n: o.files.length, tap: !navigator.userActivation || navigator.userActivation.isActive }); const m = S.plan.shift(); return m === 'hang' ? new Promise(() => {}) : m ? Promise.reject(Object.assign(new Error(m), { name: m })) : Promise.resolve(); };
+};
+
+test('открыть фото, фильтр, настройка, сохранить через «Поделиться»: отмена, зависшее окно, успех', async ({ page }) => {
+  await page.addInitScript(SHARE);
+  let downloads = 0; page.on('download', () => downloads++);
   const errors = watchErrors(page);
   const file = fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200));
   await go(page); await openPhoto(page, file);
@@ -15,13 +24,33 @@ test('открыть фото, фильтр, настройка, сохрани�
   await tool(page, 'adjust');
   await page.locator('[data-act="autoenh"]').click();
   expect(await saveAndGetSize(page)).toEqual([1600, 1200]);
-  const canShare = await page.evaluate(() => !!(navigator.canShare && navigator.canShare({ files: [new File([new Blob(['x'])], 'a.jpg', { type: 'image/jpeg' })] })));
-  if (!canShare) {
-    const dl = page.waitForEvent('download');
-    await page.locator('#sv-share').click();
-    expect((await dl).suggestedFilename()).toMatch(/^pixa-\d+\.jpg$/);
-  }
+  const state = page.locator('#sv-state'), btn = page.locator('#sv-share');
+  await expect(state).toContainText('ещё не сохранён');
+  // картинка на листе — сам файл: долгое касание сохранит его целиком
+  expect(await page.locator('#sheet img').evaluate(async (i) => { await i.decode(); return [i.naturalWidth, i.naturalHeight, (await (await fetch(i.src)).blob()).size === PXApp.E.lastExport.blob.size]; })).toEqual([1600, 1200, true]);
+  await page.touchscreen.tap(196, 20); await expect(btn).toBeVisible(); // касание мимо листа не выбрасывает файл
+  await page.evaluate(() => { __share.plan = ['AbortError', 'hang', 'InvalidStateError', '']; });
+  await btn.tap(); await expect(state).toContainText('Не сохранено');
+  await btn.tap(); await expect(btn).toBeDisabled(); await expect(btn).toBeEnabled({ timeout: 6000 }); // окно молчит — кнопка оживает
+  await btn.tap(); await expect(state).toContainText('не отвечает');
+  await btn.tap(); await expect(state).toContainText('Недавно сохранённые');
+  const got = await page.evaluate(() => __share.got);
+  expect(got.length).toBe(4); expect(got.every((g) => g.n === 1 && g.tap && g.size === got[0].size && /^pixa-\d+\.jpg$/.test(g.name))).toBe(true);
+  await page.locator('#sv-close').tap(); await expect(page.locator('#sheet')).toBeHidden();
+  expect(downloads).toBe(0); // iPhone: сами не скачиваем
   expect(errors).toEqual([]);
+});
+
+test('компьютер: «Скачать файл» скачивает настоящий файл, окно «Поделиться» не открывается', async ({ browser, baseURL }) => {
+  const ctx = await browser.newContext({ baseURL, viewport: { width: 1280, height: 800 }, hasTouch: true, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0 Safari/537.36' }), page = await ctx.newPage();
+  await page.addInitScript(SHARE); await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await go(page); await openPhoto(page, fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200)));
+  expect(await saveAndGetSize(page)).toEqual([1600, 1200]);
+  const dl = page.waitForEvent('download'); await page.locator('#sv-share').click();
+  const d = await dl; expect(d.suggestedFilename()).toMatch(/^pixa-\d+\.jpg$/);
+  expect(require('fs').statSync(await d.path()).size).toBe(await page.evaluate(() => PXApp.E.lastExport.blob.size));
+  await expect(page.locator('#sv-state')).toContainText('Загрузки'); expect(await page.evaluate(() => __share.got.length)).toBe(0);
+  await ctx.close();
 });
 
 test('EXIF-ориентация 6 (портрет с iPhone) — кадр повёрнут, экспорт тоже', async ({ page }) => {
@@ -35,19 +64,19 @@ test('все инструменты открываются из сетки на 
   const errors = watchErrors(page);
   const file = fixture('photo-1600x1200.jpg', () => makeJpeg(1600, 1200));
   await go(page); await openPhoto(page, file);
-  await expect(page.locator('#panel .tl[data-tab]')).toHaveCount(15);
+  await expect(page.locator('#panel .tl[data-tab]')).toHaveCount(16);
   // подсказка про сетку: видна при первом показе, не закрывает кнопки на фото и исчезает, когда инструмент открыт
   const hint = page.locator('#toast', { hasText: 'Выберите инструмент' });
   await expect(hint).toBeVisible();
   const clear = await page.evaluate(() => { const t = document.querySelector('#toast').getBoundingClientRect(); return ['#b-layers', '#b-cmp'].every((s) => document.querySelector(s).getBoundingClientRect().top >= t.bottom); });
   expect(clear, 'подсказка не закрывает «Слои» и «глаз»').toBe(true);
-  for (const t of ['templates', 'filters', 'adjust', 'crop', 'effects', 'text', 'draw', 'erase', 'reshape', 'cutout', 'bg', 'overlay', 'shapes', 'frame']) {
+  for (const t of ['templates', 'filters', 'adjust', 'crop', 'effects', 'text', 'draw', 'erase', 'reshape', 'cutout', 'bg', 'overlay', 'shapes', 'frame', 'back']) {
     await page.locator(`#panel .tl[data-tab="${t}"]`).tap();
     await expect(hint).toBeHidden();
     await expect(page.locator('#tbar')).toBeVisible();
     await expect(page.locator('#panel .tl')).toHaveCount(0);
     await page.locator(t.length % 2 ? '#t-ok' : '#t-no').tap();
-    await expect(page.locator('#panel .tl[data-tab]')).toHaveCount(15);
+    await expect(page.locator('#panel .tl[data-tab]')).toHaveCount(16);
   }
   // все плитки видны целиком без прокрутки, кнопки на фото не перекрывают панель
   const fit = await page.evaluate(() => { const p = document.querySelector('#panel').getBoundingClientRect(); return [...document.querySelectorAll('#panel .tl')].every((b) => { const r = b.getBoundingClientRect(); return r.top >= p.top && r.bottom <= p.bottom + 0.5 && r.height >= 44; }); });
@@ -143,6 +172,8 @@ test('экспорт 48 Мп (8064×6048) в оригинальном разре
   const t0 = Date.now();
   expect(await saveAndGetSize(page)).toEqual([8064, 6048]);
   test.info().annotations.push({ type: 'export-48mp', description: `${((Date.now() - t0) / 1000).toFixed(1)} с` });
+  // крупнее 25 Мп на листе — уменьшенная копия, которую нельзя принять за файл
+  expect(await page.locator('#sheet img').evaluate((i) => [i.naturalWidth <= 900, getComputedStyle(i).pointerEvents])).toEqual([true, 'none']);
   await expectLikePreview(page, 4, 10);
   // результат действительно декодируется и имеет полный размер
   const dims = await page.evaluate(async () => {

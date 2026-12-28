@@ -31,8 +31,8 @@
   }
   const Assets = {
     // Фото из галереи хранится как есть, без пережатия и уменьшения (прозрачность — тоже); для превью — копия ≤ 2048
-    async addPhoto(blob) {
-      const im = await decodeBlob(blob), [w, h] = dims(im), prev = scaled(im, w, h, PREV); close(im);
+    async addPhoto(file) {
+      const blob = await root.PXSource.own(file), im = await decodeBlob(blob), [w, h] = dims(im), prev = scaled(im, w, h, PREV); close(im);
       const id = newId('A'); store.set(id, { id, kind: 'photo', blob, w, h, prev, full: null }); return id;
     },
     // Маска (альфа холста) — хранится целиком, она и так не больше прокси
